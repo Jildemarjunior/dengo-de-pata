@@ -202,6 +202,29 @@ const produtos = [
         categoria: 'Alimentação',
         imagem: 'img/petisco.jpg',
         preco: 'R$ 19,90'
+    },
+    {
+        id: 5, nome: 'Dog Chow Adultos Médios e Grandes', categoria: 'Alimentação',
+        imagem: 'assets-demo/dogchow-adulto.webp',
+        variantes: [{ id: 501, peso: 0.9, centavos: 2490 }, { id: 502, peso: 2.5, centavos: 4890 }, { id: 503, peso: 20, centavos: 20990 }]
+    },
+    {
+        id: 6, nome: 'Golden Seleção Natural Adultos', categoria: 'Alimentação',
+        imagem: 'assets-demo/golden-natural.webp',
+        variantes: [{ id: 601, peso: 3, centavos: 6190 }, { id: 602, peso: 12, centavos: 15990 }]
+    },
+    {
+        id: 7, nome: 'Whiskas Adultos Carne', categoria: 'Alimentação',
+        imagem: 'assets-demo/whiskas-seca.webp',
+        variantes: [{ id: 701, peso: 0.5, centavos: 1590, imagem: 'assets-demo/whiskas-seca-500.webp' }, { id: 702, peso: 2.7, centavos: 6990, imagem: 'assets-demo/whiskas-seca-2700.webp' }, { id: 703, peso: 10.1, centavos: 15990, imagem: 'assets-demo/whiskas-seca-10100.webp' }]
+    },
+    {
+        id: 8, nome: 'Pedigree Sachê Adulto Frango', categoria: 'Alimentação',
+        imagem: 'assets-demo/pedigree-umida.webp',
+        variantes: [
+            { id: 801, peso: 0.1, centavos: 399, rotulo: '100 g' },
+            { id: 802, peso: 1.2, centavos: 4290, rotulo: 'Kit 12 × 100 g' }
+        ]
     }
 ];
 
@@ -216,6 +239,18 @@ const botaoLimpar = document.querySelector('#limpar-filtros');
 /* Estado dos filtros */
 let categoriaSelecionada = 'todos';
 let textoBusca = '';
+const pesosSelecionados = new Map();
+const formatoPeso = new Intl.NumberFormat('pt-BR');
+function obterOpcao(produto) {
+    if (!produto.variantes) return null;
+    return produto.variantes.find(opcao => opcao.id === pesosSelecionados.get(produto.id)) ?? produto.variantes[0];
+}
+function precoPorQuilo(opcao) {
+    return formatarValorCarrinho(opcao.centavos / 100 / opcao.peso) + '/kg';
+}
+function rotuloPeso(opcao) {
+    return opcao.rotulo ?? (formatoPeso.format(opcao.peso) + ' kg');
+}
 
 /* Exibe os produtos na página */
 function mostrarProdutos(lista) {
@@ -225,11 +260,13 @@ function mostrarProdutos(lista) {
         const cartao = document.createElement('article');
 
         cartao.className = 'produto';
+        cartao.dataset.idProduto = produto.id;
+        const opcao = obterOpcao(produto);
 
         cartao.innerHTML = `
             <div class="imagem-produto">
                 <img
-                    src="${produto.imagem}"
+                    src="${opcao?.imagem ?? produto.imagem}"
                     alt="${produto.nome}"
                     loading="lazy"
                 >
@@ -241,16 +278,22 @@ function mostrarProdutos(lista) {
 
             <h3>${produto.nome}</h3>
 
+            ${opcao ? `<label class="dengo-peso" for="peso-${produto.id}">Tamanho
+                <select id="peso-${produto.id}" data-peso-produto="${produto.id}">
+                    ${produto.variantes.map(item => `<option value="${item.id}" ${item.id === opcao.id ? 'selected' : ''}>${rotuloPeso(item)}</option>`).join('')}
+                </select>
+            </label>` : ''}
             <div class="produto-inferior">
-                <strong class="preco-produto">
-                    ${produto.preco}
-                </strong>
+                <div aria-live="polite">
+                    <strong class="preco-produto">${opcao ? formatarValorCarrinho(opcao.centavos / 100) : produto.preco}</strong>
+                    ${opcao ? `<small class="dengo-preco-kg">${precoPorQuilo(opcao)}</small>` : ''}
+                </div>
 
                 <button
                     class="botao-adicionar"
                     type="button"
                     aria-label="Adicionar ${produto.nome}"
-                    data-produto="${produto.nome}"
+                    data-produto="${produto.id}"
                 >
                     +
                 </button>
@@ -497,6 +540,19 @@ function atualizarConfirmacao() {
     resumoConfirmacao.appendChild(total);
 }
 
+gradeProdutos.addEventListener('change', event => {
+    const campo = event.target.closest('[data-peso-produto]');
+    if (!campo) return;
+    const produto = produtos.find(item => item.id === Number(campo.dataset.pesoProduto));
+    const opcao = produto?.variantes?.find(item => item.id === Number(campo.value));
+    if (!opcao) return;
+    pesosSelecionados.set(produto.id, opcao.id);
+    const cartao = campo.closest('.produto');
+    cartao.querySelector('.imagem-produto img').src = opcao.imagem ?? produto.imagem;
+    cartao.querySelector('.preco-produto').textContent = formatarValorCarrinho(opcao.centavos / 100);
+    cartao.querySelector('.dengo-preco-kg').textContent = precoPorQuilo(opcao);
+});
+
 /* Adiciona produtos ao carrinho */
 gradeProdutos.addEventListener('click', event => {
     const botao = event.target.closest('.botao-adicionar');
@@ -504,21 +560,25 @@ gradeProdutos.addEventListener('click', event => {
     if (!botao) return;
 
     const produto = produtos.find(
-        item => item.nome === botao.dataset.produto
+        item => item.id === Number(botao.dataset.produto)
     );
 
     if (!produto) return;
 
-    const produtoExistente = carrinho.find(
-        item => item.id === produto.id
-    );
+    const opcao = obterOpcao(produto);
+    const linhaId = opcao?.id ?? produto.id;
+    const nomeItem = opcao ? produto.nome + ' · ' + rotuloPeso(opcao) : produto.nome;
+    const produtoExistente = carrinho.find(item => item.id === linhaId);
 
     if (produtoExistente) {
         produtoExistente.quantidade++;
     } else {
         carrinho.push({
             ...produto,
-            preco: converterPreco(produto.preco),
+            id: linhaId,
+            nome: nomeItem,
+            imagem: opcao?.imagem ?? produto.imagem,
+            preco: opcao ? opcao.centavos / 100 : converterPreco(produto.preco),
             quantidade: 1
         });
     }
@@ -528,7 +588,7 @@ gradeProdutos.addEventListener('click', event => {
     abrirConfirmacao();
 
     mensagemCarrinho.textContent =
-        `${produto.nome} foi adicionado à sacola.`;
+        `${nomeItem} foi adicionado à sacola.`;
 });
 
 /* Controla as quantidades na janela de confirmação */
@@ -1367,11 +1427,16 @@ document.addEventListener('DOMContentLoaded', () => {
 const premiumModal = document.getElementById('premiumModal');
 const botaoAbrirPremium = document.getElementById('abrir-detalhes-premium');
 const botaoConfirmarPremium = document.getElementById('confirmPremiumButton');
+const avisoPremiumDemo = document.getElementById('premiumDemoNotice');
+botaoConfirmarPremium?.addEventListener('click', () => {
+    if (avisoPremiumDemo) avisoPremiumDemo.hidden = false;
+});
 
 // Abre a janela com a apresentação dos benefícios Premium.
 function abrirModalPremium() {
     if (!premiumModal) return;
 
+    if (avisoPremiumDemo) avisoPremiumDemo.hidden = true;
     premiumModal.hidden = false;
     premiumModal.setAttribute('aria-hidden', 'false');
 
