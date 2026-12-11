@@ -929,7 +929,7 @@ if (formularioContato && mensagemContatoStatus) {
 }
 
 /* Elementos dos botões de agendamento */
-const botoesAgendamento = document.querySelectorAll('.botao-principal[href="#agendamento"]');
+const botoesAgendamento = document.querySelectorAll('[data-open-booking]');
 const botaoConsultarHospedagem = document.querySelector('#consultar-hospedagem');
 
 const janelaAgendamento = document.querySelector('#janela-agendamento');
@@ -946,6 +946,8 @@ const botaoConfirmarAgendamento = document.querySelector('#confirmar-agendamento
 
 /* Abre a janela de agendamento */
 function abrirJanelaAgendamento(servico = '') {
+    formularioAgendamento.reset();
+    editarAgendamento();
     janelaAgendamento.classList.add('aberta');
     janelaAgendamento.setAttribute('aria-hidden', 'false');
     document.body.style.overflow = 'hidden';
@@ -1042,7 +1044,7 @@ function editarAgendamento() {
     resumoAgendamento.hidden = true;
 
     Array.from(formularioAgendamento.children).forEach(elemento => {
-        elemento.hidden = false;
+        elemento.hidden = elemento === resumoAgendamento;
     });
 }
 
