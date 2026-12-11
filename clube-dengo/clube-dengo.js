@@ -28,11 +28,7 @@
    Não coloque senhas, tokens ou dados pessoais reais aqui.
 ========================================================= */
 // Define o endereço da API conforme o ambiente utilizado.
-const API_BASE_URL_CLUBE =
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1'
-        ? 'http://localhost:3000'
-        : 'https://landing-pet.onrender.com';
+
 
 const clubeConfig = {
     customerName: "Cliente",
@@ -94,61 +90,29 @@ const pendingPoints = document.getElementById("pendingPoints");
    evitando interpretar informações como código HTML.
 ========================================================= */
 
-// Busca os dados do cliente autenticado no backend.
+// Perfil fictício da prévia. Não depende de sessão, cookies ou rede.
+const PETS_API_ORIGIN = ['localhost', '127.0.0.1'].includes(location.hostname)
+    ? location.origin : 'https://landing-pet.onrender.com';
+// Preserve the official site's existing session flow. Verify cross-origin cookies on staging.
+const petsApi = globalThis.DengoPetsAPI.createPetsApi(
+    (path, options) => fetch(PETS_API_ORIGIN + path, { ...options, credentials: 'include' })
+);
 async function loadCustomerInformation() {
-
+    const status=document.getElementById('petsLoadStatus');
+    status.textContent='Carregando sua conta…';
     try {
-        // Consulta a conta usando o cookie de sessão do cliente.
-        const resposta = await fetch(`${API_BASE_URL_CLUBE}/api/auth/me`, {
-            method: 'GET',
-            credentials: 'include'
-        });
-
-        // Se não houver sessão válida, retorna o cliente para a página inicial.
-        if (resposta.status === 401) {
-            window.location.href = '../index.html';
-            return false;
-        }
-
-        // Verifica se ocorreu algum outro erro na consulta.
-        if (!resposta.ok) {
-            throw new Error('Não foi possível carregar os dados do cliente.');
-        }
-
-        // Recebe os dados enviados pelo backend.
-        const resultado = await resposta.json();
-
-        // Obtém o nome completo da conta autenticada.
-        const nomeCompleto = resultado.cliente.full_name;
-
-        // Separa o primeiro nome e coloca a inicial em maiúscula.
-        const primeiroNome = nomeCompleto.trim().split(/\s+/)[0];
-        clubeConfig.customerName =
-            primeiroNome.charAt(0).toLocaleUpperCase('pt-BR') +
-            primeiroNome.slice(1);
-
-        // Atualiza a saudação com o nome verdadeiro do cliente.
-        if (customerNameElement) {
-            customerNameElement.textContent = clubeConfig.customerName;
-        }
-
-        // Atualiza as informações do plano e dos pontos.
-        updateMembershipDisplay();
-        updatePointsDisplay();
-
-        return true;
-
-    } catch (erro) {
-
-        // Registra o erro para facilitar a identificação de problemas.
-        console.error('Erro ao carregar os dados do cliente:', erro);
-
-        alert('Não foi possível verificar sua conta. Tente novamente.');
-
-        return false;
+        const [{cliente},{pets}]=await Promise.all([petsApi.session(),petsApi.list()]);
+        if(!cliente||!Array.isArray(pets))throw new Error('Resposta incompleta da API.');
+        clubeConfig.customerName=String(cliente.full_name||'Tutor').trim().split(/\s+/)[0];
+        if(customerNameElement)customerNameElement.textContent=clubeConfig.customerName;
+        registeredPets.splice(0,registeredPets.length,...pets);
+        renderPets();updateMembershipDisplay();updatePointsDisplay();
+        status.textContent='';
+    }catch(error){
+        if(error.status===401){window.location.replace('../index.html');return;}
+        status.textContent='Não foi possível carregar suas fichas. Recarregue ou entre novamente.';
     }
 }
-
 
 /* =========================================================
    4. EXIBIÇÃO DO PLANO GRATUITO E DO PLANO PREMIUM
@@ -597,6 +561,8 @@ function openPetForm() {
     }
 
     // Torna o formulário visível.
+    resetPetDossier();
+    saveNotice("petSaveError","");
     petFormContainer.hidden = false;
 
     // Rola a página até o formulário para facilitar o preenchimento.
@@ -662,6 +628,158 @@ if (cancelPetButton) {
    textos do usuário como código HTML.
 ========================================================= */
 
+
+function usablePhoto(file) {
+    return !!file && file.size > 0 && file.size <= 5*1024*1024 &&
+        ['image/jpeg','image/png','image/webp'].includes(file.type);
+}
+function showDemoPhoto(image, url) {
+    if (!image) return;
+    image.hidden = !url;
+    image.nextElementSibling.hidden = !!url;
+    if(url) image.src=url; else image.removeAttribute('src');
+}
+function bindDemoPhoto(prefix, extra) {
+    const input=document.getElementById(prefix+'PhotoInput');
+    const remove=document.getElementById(prefix+'PhotoRemove');
+    const status=document.getElementById(prefix+'PhotoStatus');
+    const preview=document.getElementById(prefix+'PhotoPreview');
+    if (!input) return;
+    let selected='';
+    const apply=(url)=>{selected=url;showDemoPhoto(preview,url);showDemoPhoto(extra,url);remove.hidden=!url;};
+    input.addEventListener('change',()=> {
+        const file=input.files?.[0];
+        if(!file) return;
+        if(!usablePhoto(file)) {input.value='';status.textContent='Escolha uma imagem JPG, PNG ou WebP de até 5 MB.';return;}
+        if(selected) URL.revokeObjectURL(selected);
+        apply(URL.createObjectURL(file));status.textContent='Foto selecionada para a prévia.';
+    });
+    const clear=()=> {
+        if(selected) URL.revokeObjectURL(selected);
+        input.value='';status.textContent='';apply('');
+    };
+    remove.addEventListener('click',clear);
+    if(prefix==='pet') input.form.addEventListener('reset',clear);
+}
+bindDemoPhoto('pet');
+bindDemoPhoto('tutor',document.getElementById('tutorAvatar'));
+
+
+
+function saveNotice(id,message,error=false) {
+    const node=document.getElementById(id);
+    if(!node)return;
+    node.hidden=!message;
+    node.textContent=message;
+    node.classList.add("save-feedback");
+    node.classList.toggle("save-error",error);
+    node.classList.toggle("success",!error);
+    if(message)requestAnimationFrame(()=>node.scrollIntoView({block:"nearest",behavior:"smooth"}));
+}
+function validateDemoForm(form,id) {
+    saveNotice(id,"");
+    const bad=[...form.elements].find(field=>field.willValidate&&!field.validity.valid);
+    if(!bad)return true;
+    const label=bad.labels?.[0]?.textContent.trim()||"campo";
+    const reason=bad.validity.valueMissing ? "preencha este campo." : bad.validity.rangeUnderflow ? "o valor informado é menor que o permitido." : "informe um valor válido.";
+    saveNotice(id,"Confira "+label.toLocaleLowerCase("pt-BR")+": "+reason,true);
+    bad.focus(); return false;
+}
+
+let activeDossierPet=null;
+const dossierEl=id=>document.getElementById(id);
+const dossierKinds={vacina:"Vacina",servico:"Serviço",nota:"Anotação"};
+function petRoundIcon(pet) {
+    const circle=document.createElement("span");circle.className="pet-shortcut-circle";
+    if(pet.photo){const image=document.createElement("img");image.src=pet.photo;image.alt="";circle.append(image);}
+    else {circle.textContent=pet.name.trim().charAt(0).toLocaleUpperCase("pt-BR")||"🐾";circle.setAttribute("aria-hidden","true");}
+    return circle;
+}
+function createPetShortcut(pet) {
+    const button=document.createElement("button");button.type="button";button.className="pet-shortcut";
+    const label=document.createElement("span");label.textContent=pet.name;
+    button.append(petRoundIcon(pet),label);button.setAttribute("aria-label","Abrir ficha de "+pet.name);
+    button.addEventListener("click",()=>showPetDossier(pet));return button;
+}
+function brPetDate(value){
+    return /^\d{4}-\d{2}-\d{2}$/.test(value||"") ? value.split("-").reverse().join("/") : "Não informada";
+}
+function listPetEntries(id,entries,empty) {
+    const list=dossierEl(id);list.replaceChildren();
+    if(!entries.length){const li=document.createElement("li");li.className="pet-empty";li.textContent=empty;list.append(li);return;}
+    for(const entry of entries) {
+       const row=document.createElement("li"), title=document.createElement("strong"), body=document.createElement("p");
+       title.textContent=entry.title;
+       body.textContent=[dossierKinds[entry.kind],brPetDate(entry.date),entry.next ? "Próxima dose: "+brPetDate(entry.next) : "",entry.notes].filter(Boolean).join(" · ");
+       row.append(title,body);list.append(row);
+    }
+}
+function renderPetDossier(pet) {
+    const name=document.createElement("h2");name.id="petDossierName";name.tabIndex=-1;name.textContent=pet.name;
+    dossierEl("petDossierIdentity").replaceChildren(petRoundIcon(pet),name);
+    const fields={"Espécie":pet.species,"Raça":pet.breed,"Sexo":pet.sex,"Nascimento":brPetDate(pet.birth),"Peso":pet.weight ? pet.weight+" kg" : "","Observações":pet.health};
+    const profile=dossierEl("petDossierProfile");profile.replaceChildren();
+    for(const [key,val] of Object.entries(fields)){const dt=document.createElement("dt"), dd=document.createElement("dd");dt.textContent=key;dd.textContent=val||"Não informado";profile.append(dt,dd);}
+    const entries=[...(pet.records||[])].sort((a,b)=>b.date.localeCompare(a.date));
+    listPetEntries("petDossierVaccines",entries.filter(x=>x.kind==="vacina"),"Nenhuma vacina registrada.");
+    listPetEntries("petDossierServices",entries.filter(x=>x.kind==="servico"),"Nenhum serviço registrado.");
+    listPetEntries("petDossierHistory",entries,"Nenhum registro no histórico.");
+}
+function resetPetDossier(){
+    activeDossierPet=null;dossierEl("petDossier").hidden=true;dossierEl("petsList").hidden=false;dossierEl("petDossierForm").hidden=true;
+}
+async function showPetDossier(pet) {
+    navigateToSection("pets");closePetForm();activeDossierPet=pet;
+    dossierEl("petsList").hidden=true;dossierEl("petDossier").hidden=false;
+    dossierEl("petDossierForm").hidden=true;saveNotice("petRecordStatus","");saveNotice("recordSaveError","");
+    renderPetDossier(pet);
+    dossierEl("petDossierAdd").disabled=true;
+    saveNotice("petRecordStatus","Carregando registros…");
+    try {
+        const detail=await petsApi.detail(pet.id);
+        if(activeDossierPet!==pet)return;
+        if(!Array.isArray(detail.records))throw new Error('Histórico indisponível');
+        pet.records=detail.records;
+        renderPetDossier(pet);
+        saveNotice("petRecordStatus","");
+        dossierEl("petDossierAdd").disabled=false;
+    } catch(error) {
+        if(activeDossierPet!==pet)return;
+        if(error.status===401){window.location.replace('../index.html');return;}
+        saveNotice("petRecordStatus",error.message,true);
+    }
+    requestAnimationFrame(()=>{dossierEl("petDossierName").focus();dossierEl("petDossier").scrollIntoView({block:"start"});});
+}
+dossierEl("petDossierBack").addEventListener("click",resetPetDossier);
+document.querySelectorAll('[data-navigate="pets"]').forEach(button=>button.addEventListener("click",resetPetDossier));
+dossierEl("petRecordKind").addEventListener("change",e=>{dossierEl("petRecordNextWrap").hidden=e.target.value!=="vacina";});
+dossierEl("petDossierAdd").addEventListener("click",()=>{const form=dossierEl("petDossierForm");form.reset();form.hidden=false;dossierEl("petRecordNextWrap").hidden=false;dossierEl("petRecordTitle").focus();});
+dossierEl("petRecordCancel").addEventListener("click",()=>{dossierEl("petDossierForm").hidden=true;dossierEl("petDossierAdd").focus();});
+dossierEl("petDossierForm").addEventListener("submit",async e=>{
+    e.preventDefault();if(!activeDossierPet||!validateDemoForm(e.currentTarget,"recordSaveError"))return;
+    const values=new FormData(e.currentTarget), kind=String(values.get("kind")), title=String(values.get("title")).trim(), date=String(values.get("date")), notes=String(values.get("notes")).trim();
+    const next=kind==="vacina"?String(values.get("next")||""):"";
+    if(!title||!date||!Object.hasOwn(dossierKinds,kind)){saveNotice("recordSaveError","Informe o nome e a data do registro.",true);return;}
+    if(next&&next<date){saveNotice("recordSaveError","A próxima dose não pode ser anterior à data registrada.",true);return;}
+    const pet=activeDossierPet;
+    const form=e.currentTarget, send=form.querySelector('[type="submit"]');
+    if(send.disabled)return;
+    send.disabled=true;
+    try {
+        const {record}=await petsApi.addRecord(pet.id,{kind,title,date,next,notes});
+        if(!record?.id)throw new Error('Não foi possível confirmar o registro.');
+        if(activeDossierPet!==pet)return;
+        (pet.records??=[]).push(record);
+        renderPetDossier(pet);form.hidden=true;
+        saveNotice("petRecordStatus","Registro salvo.");
+        dossierEl("petDossierAdd").focus();
+    }catch(error){
+        if(activeDossierPet!==pet)return;
+        if(error.status===401){window.location.replace('../index.html');return;}
+        saveNotice("recordSaveError",error.message,true);
+    }finally{send.disabled=false;}
+});
+
 function createPetCard(pet) {
 
     const card = document.createElement("article");
@@ -713,7 +831,18 @@ function createPetCard(pet) {
 
 
     // Insere os elementos criados dentro do cartão.
-    card.append(name, details, weight, health);
+    if (pet.photo) {
+        const photo = document.createElement('img');
+        photo.className = 'pet-card-photo';
+        photo.src = pet.photo;
+        photo.alt = 'Foto de ' + pet.name;
+        card.append(photo);
+    }
+    const see = document.createElement("button");
+    see.type = "button"; see.className = "secondary-button"; see.textContent = "Ver ficha";
+    see.setAttribute("aria-label", "Ver ficha de " + pet.name);
+    see.addEventListener("click", () => showPetDossier(pet));
+    card.append(name, details, weight, health, see);
 
     return card;
 }
@@ -813,11 +942,15 @@ function renderPets() {
 
         } else {
 
-            // Mostra no máximo três pets na página inicial.
-            registeredPets.slice(0, 3).forEach(pet => {
-
-                homePets.appendChild(createPetCard(pet));
-            });
+            const row = document.createElement("div");
+            row.className = "pet-shortcuts-row";
+            row.setAttribute("aria-label", "Acesso rápido aos pets");
+            registeredPets.forEach(pet => row.append(createPetShortcut(pet)));
+            const add = document.createElement("button");
+            add.type = "button"; add.className = "pet-shortcut pet-shortcut-add";
+            add.textContent = "+ Novo pet";
+            add.addEventListener("click", () => { navigateToSection("pets"); resetPetDossier(); openPetForm(); });
+            row.append(add); homePets.append(row);
         }
     }
 
@@ -915,13 +1048,14 @@ function updatePetSelects() {
 
 if (petForm) {
 
-    petForm.addEventListener("submit", event => {
+    petForm.addEventListener("submit", async event => {
 
         // Impede que o navegador recarregue a página ao enviar.
         event.preventDefault();
 
 
         // Coleta os valores preenchidos pelo tutor.
+        if (!validateDemoForm(petForm, "petSaveError")) return;
         const formData = new FormData(petForm);
 
 
@@ -929,7 +1063,7 @@ if (petForm) {
         // String(...).trim() evita erros quando algum campo
         // opcional não retorna um valor de texto.
         const pet = {
-            id: crypto.randomUUID(),
+            id: typeof crypto.randomUUID === "function" ? crypto.randomUUID() : String(Date.now()) + "-" + Math.random().toString(36).slice(2),
             name: String(formData.get("petName") || "").trim(),
             species: String(formData.get("petSpecies") || ""),
             breed: String(formData.get("petBreed") || "").trim(),
@@ -944,29 +1078,28 @@ if (petForm) {
         // para concluir este cadastro de demonstração.
         if (!pet.name || !pet.species) {
 
-            alert("Preencha o nome e a espécie do pet.");
+            saveNotice("petSaveError","Preencha o nome e a espécie do pet.",true);
 
             return;
         }
 
 
         // Guarda o pet somente na lista temporária.
-        registeredPets.push(pet);
-
-
-        // Atualiza todos os locais que exibem os pets.
-        renderPets();
-
-
-        // Fecha e limpa o formulário.
-        closePetForm();
-
-
-        // Informa que o pet foi incluído apenas na visualização
-        // de teste, sem afirmar que foi salvo no banco de dados.
-        alert(
-            "Pet adicionado à visualização de teste! Os dados ainda não foram salvos permanentemente."
-        );
+        const send=petForm.querySelector('[type="submit"]');
+        if(send.disabled)return;
+        send.disabled=true;
+        try {
+            const {id: _unused, ...draft}=pet;
+            const saved=await petsApi.create(draft);
+            if(!saved.pet?.id)throw new Error('Não foi possível confirmar o cadastro.');
+            registeredPets.push(saved.pet);
+            renderPets();
+            await showPetDossier(saved.pet);
+            if(activeDossierPet===saved.pet)saveNotice("petRecordStatus", saved.pet.name+" foi cadastrado.");
+        }catch(error){
+            if(error.status===401){window.location.replace('../index.html');return;}
+            saveNotice("petSaveError",error.message,true);
+        }finally{send.disabled=false;}
     });
 }
 
@@ -1023,7 +1156,12 @@ function showBackendNotice(event) {
 ].forEach(form => {
 
     if (form) {
-        form.addEventListener("submit", showBackendNotice);
+        if (form === personalDataForm) {
+            form.addEventListener("submit", event => {
+                event.preventDefault();
+                saveNotice("profileSaveStatus","Alterações do perfil ainda não são salvas por este formulário.",true);
+            });
+        } else form.addEventListener("submit", showBackendNotice);
     }
 });
 
@@ -1143,7 +1281,13 @@ function requestLogout() {
 // Evento do botão de saída da conta.
 if (logoutButton) {
 
-    logoutButton.addEventListener("click", requestLogout);
+    logoutButton.addEventListener("click", async () => {
+        try {
+            const r=await fetch(PETS_API_ORIGIN + '/api/auth/logout',{method:'POST',credentials:'include'});
+            if(!r.ok)throw new Error();
+            window.location.replace('../index.html');
+        }catch{alert('Não foi possível encerrar a sessão. Tente novamente.');}
+    });
 }
 
 

@@ -3,6 +3,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const pool = require('../database');
+const { allowedOrigins } = require('../origins');
 const { rateLimit } = require('express-rate-limit');
 
 // Cria um conjunto de rotas para autenticação
@@ -31,19 +32,11 @@ const limitarLogin = rateLimit({
 
 // Verifica a origem das requisições que alteram dados.
 function verificarOrigem(req, res, next) {
-    // Lista os endereços autorizados a acessar as rotas protegidas.
-    const origensPermitidas = [
-        'https://landing-pet-kappa.vercel.app',
-        'https://lbdantas-creator.github.io',
-        'http://127.0.0.1:5500',
-        'http://localhost:5500'
-    ];
-
     // Identifica de onde veio a requisição.
     const origem = req.get('Origin');
 
     // Bloqueia qualquer origem que não esteja na lista.
-    if (!origensPermitidas.includes(origem)) {
+    if (!allowedOrigins.includes(origem)) {
         return res.status(403).json({
             mensagem: 'Origem da requisição não autorizada.'
         });
@@ -423,5 +416,6 @@ router.post('/logout', verificarOrigem, async (req, res) => {
 // Disponibiliza as rotas e o middleware para o servidor principal
 module.exports = {
     router,
-    exigirAutenticacao
+    exigirAutenticacao,
+    verificarOrigem
 };

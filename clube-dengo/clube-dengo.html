@@ -2,7 +2,8 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
 
-<head>
+<head><meta http-equiv="Content-Security-Policy" content="connect-src 'self' https://landing-pet.onrender.com; form-action 'none'">
+    
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
@@ -11,15 +12,15 @@
         content="Clube Dengo - Sua área exclusiva de cuidado, carinho e benefícios para seu pet."
     >
 
-    <title>Clube Dengo | Dengo de Pata</title>
+    <title>Clube Dengo | Perfil fictício</title>
 
     <link rel="icon" type="image/png" href="../img/favicon.png">
     <link rel="stylesheet" href="clube-dengo.css">
 
-    <script src="clube-dengo.js" defer></script>
+    <script src="dengo-pets-api.js" defer></script><script src="clube-dengo.js" defer></script>
 </head>
 
-<body>
+<body><aside aria-label="Modo demonstração" style="padding:8px 14px;text-align:center;background:#283f32;color:#fff;font:600 13px system-ui">Pets, vacinas e serviços vinculados à sua conta. Fotos e pagamentos ainda não integrados.</aside>
 
     <!-- Main customer area -->
     <div class="clube-container">
@@ -86,7 +87,7 @@
                 data-section="inicio"
             >
 
-                <div class="welcome-area">
+                <div class="welcome-area"><p role="status" id="petsLoadStatus"></p>
 
                     <p class="welcome-subtitle">
                         Seu cantinho de cuidado e carinho está aqui.
@@ -97,6 +98,39 @@
                     </h1>
 
                 </div>
+
+
+                <!-- Pets cadastrados -->
+                <section class="home-block pet-shortcuts">
+
+                    <div class="section-heading">
+
+                        <h2>Seus pets</h2>
+
+                        <button
+                            type="button"
+                            data-navigate="pets"
+                        >
+                            Ver todos
+                        </button>
+
+                    </div>
+
+                    <div class="pets-preview" id="homePets">
+
+                        <div class="empty-state">
+                            <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
+                            <p>Cadastre seu primeiro pet!</p>
+                            <button
+                                type="button"
+                                id="addFirstPetButton">
+                                Cadastrar pet
+                            </button>
+                        </div>
+
+                    </div>
+
+                </section>
 
 
                 <!-- Resumo de pontos -->
@@ -262,39 +296,6 @@
                 </section>
 
 
-                <!-- Pets cadastrados -->
-                <section class="home-block">
-
-                    <div class="section-heading">
-
-                        <h2>Minha família de quatro patas</h2>
-
-                        <button
-                            type="button"
-                            data-navigate="pets"
-                        >
-                            Ver todos
-                        </button>
-
-                    </div>
-
-                    <div class="pets-preview" id="homePets">
-
-                        <div class="empty-state">
-                            <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
-                            <p>Cadastre seu primeiro pet!</p>
-                            <button
-                                type="button"
-                                id="addFirstPetButton">
-                                Cadastrar pet
-                            </button>
-                        </div>
-
-                    </div>
-
-                </section>
-
-
                 <!-- Compras recentes -->
                 <section class="home-block">
 
@@ -377,7 +378,13 @@
 
                     <h2>Cadastrar novo pet</h2>
 
-                    <form id="petForm">
+                    <form id="petForm" novalidate>
+  <p class="save-feedback" role="alert" id="petSaveError" hidden></p>
+        <div class="photo-control"><span class="photo-circle"><img id="petPhotoPreview" alt="Prévia da foto do pet" hidden><span aria-hidden="true">🐾</span></span><div>
+        <label for="petPhotoInput">Foto do pet (opcional)</label>
+        <input id="petPhotoInput" name="petPhotoInput" type="file" disabled accept="image/jpeg,image/png,image/webp">
+        <button class="secondary-button" type="button" id="petPhotoRemove" hidden>Remover foto</button>
+        <small>Envio de fotos ainda indisponível.</small><p role="status" id="petPhotoStatus"></p></div></div>
 
                         <label for="petName">Nome do pet</label>
                         <input
@@ -425,7 +432,7 @@
                             type="number"
                             id="petWeight"
                             name="petWeight"
-                            step="0.1"
+                            step="any"
                             min="0"
                         >
 
@@ -471,34 +478,29 @@
                 </div>
 
 
-                <!-- Histórico de saúde do pet selecionado -->
-                <section
-                    class="pet-health-section"
-                    id="petHealthSection"
-                    hidden
-                >
-
-                    <h2>Histórico de saúde</h2>
-
-                    <p>
-                        Acompanhe os registros e documentos do seu pet.
-                    </p>
-
-                    <div class="health-records" id="healthRecords">
-
-                        <!-- Os registros de saúde do pet serão carregados aqui -->
-
-                    </div>
-
-                    <button
-                        type="button"
-                        class="secondary-button"
-                        id="addHealthRecordButton"
-                    >
-                        + Adicionar registro
-                    </button>
-
-                </section>
+                <section class="pet-dossier" id="petDossier" hidden aria-label="Ficha do pet">
+ <button type="button" class="back-button" id="petDossierBack">← Voltar aos meus pets</button>
+ <div id="petDossierIdentity" class="pet-dossier-title"></div>
+ <div class="pet-detail-grid">
+  <section class="pet-detail-panel"><h2>Cadastro</h2><dl id="petDossierProfile"></dl></section>
+  <section class="pet-detail-panel"><h2>Carteira de vacinação</h2><ul id="petDossierVaccines"></ul></section>
+  <section class="pet-detail-panel"><h2>Serviços</h2><ul id="petDossierServices"></ul></section>
+  <section class="pet-detail-panel"><h2>Histórico completo</h2><ul id="petDossierHistory"></ul></section>
+ </div>
+ <p class="pet-dossier-notice">Os registros ficam vinculados ao pet e à sua conta.</p>
+ <button type="button" id="petDossierAdd" class="secondary-button">+ Adicionar registro</button>
+ <form id="petDossierForm" class="form-card" hidden novalidate>
+  <p class="save-feedback" role="alert" id="recordSaveError" hidden></p>
+   <label for="petRecordKind">Tipo de registro</label>
+   <select id="petRecordKind" name="kind"><option value="vacina">Vacina</option><option value="servico">Serviço</option><option value="nota">Anotação</option></select>
+   <label for="petRecordTitle">Nome da vacina, serviço ou anotação</label><input id="petRecordTitle" name="title" required maxlength="90">
+   <label for="petRecordDate">Data</label><input id="petRecordDate" type="date" name="date" required>
+   <div id="petRecordNextWrap"><label for="petRecordNext">Próxima dose (opcional)</label><input id="petRecordNext" type="date" name="next"></div>
+   <label for="petRecordNotes">Observações (opcional)</label><textarea id="petRecordNotes" name="notes" maxlength="300"></textarea>
+   <button type="submit" class="primary-button">Salvar registro</button>
+   <button type="button" class="secondary-button" id="petRecordCancel">Cancelar</button>
+ </form><p role="status" id="petRecordStatus"></p>
+</section>
 
             </section>
 
@@ -896,6 +898,9 @@
                 </div>
 
 
+                <div class="photo-control profile-photo-shortcut">
+   <span class="photo-circle"><img id="tutorAvatar" alt="Foto do tutor" hidden><span aria-hidden="true">👤</span></span>
+   <button type="button" class="secondary-button" data-navigate="meus-dados">Editar foto do perfil</button></div>
                 <!-- Dados pessoais -->
                 <section class="profile-menu-section">
 
@@ -919,11 +924,7 @@
                         <span>→</span>
                     </button>
 
-                    <button type="button" data-navigate="meu-clube">
-                        <img class="quick-icon" src="../img/pets.png" alt="">
-                        Meu Clube
-                        <span aria-hidden="true">→</span>
-                    </button>
+                    <button type="button" data-navigate="meu-clube"><img class="quick-icon" src="../img/pets.png" alt=""> Meu Clube <span aria-hidden="true">→</span></button>
 
                 </section>
 
@@ -1009,7 +1010,13 @@
 
                 <h1>Meus dados</h1>
 
-                <form id="personalDataForm">
+                <div class="photo-control"><span class="photo-circle"><img id="tutorPhotoPreview" alt="Prévia da foto do perfil" hidden><span aria-hidden="true">👤</span></span><div>
+        <label for="tutorPhotoInput">Foto do perfil (opcional)</label>
+        <input id="tutorPhotoInput" type="file" disabled accept="image/jpeg,image/png,image/webp">
+        <button type="button" class="secondary-button" id="tutorPhotoRemove" hidden>Remover foto</button>
+        <small>Envio de fotos ainda indisponível. O envio de fotos ainda não está disponível.</small><p role="status" id="tutorPhotoStatus"></p></div></div>
+        <form id="personalDataForm">
+  <p class="save-feedback success" role="status" id="profileSaveStatus" hidden></p>
 
                     <label for="customerFullName">Nome completo</label>
                     <input

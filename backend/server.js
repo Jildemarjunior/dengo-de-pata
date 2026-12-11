@@ -1,6 +1,8 @@
 
 // Importa o Express, ferramenta que facilita a criação do servidor e das rotas da nossa API
 const express = require('express');
+const { realpathSync, statSync } = require('node:fs');
+const path = require('node:path');
 
 // Importa o CORS, que permite que o site e o backend se comuniquem mesmo em endereços diferentes
 const cors = require('cors');
@@ -13,7 +15,10 @@ const { rateLimit } = require('express-rate-limit');
 
 // Importa a conexão com o PostgreSQL
 const pool = require('./database');
-const { router: authRouter } = require('./routes/auth');
+const { router: authRouter, exigirAutenticacao, verificarOrigem } = require('./routes/auth');
+const { createPetsStore } = require('./pets-store');
+const { createPetsRouter } = require('./routes/pets');
+const { allowedOrigins } = require('./origins');
 
 // Cria o servidor da nossa aplicação
 const app = express();
@@ -29,12 +34,7 @@ app.use(helmet());
 
 // Permite solicitações do site oficial e dos endereços locais de desenvolvimento.
 app.use(cors({
-    origin: [
-        'https://landing-pet-kappa.vercel.app',
-        'https://lbdantas-creator.github.io',
-        'http://127.0.0.1:5500',
-        'http://localhost:5500'
-    ],
+    origin: allowedOrigins,
     credentials: true
 }));
 // Informa em qual porta o servidor ficará disponível
@@ -45,6 +45,9 @@ app.use(express.json({ limit: '10kb' }));
 
 // Conecta as rotas de cadastro, login e sessão dos clientes
 app.use('/api/auth', authRouter);
+app.use('/api/pets', createPetsRouter({
+    express, store: createPetsStore(pool), exigirAutenticacao, verificarOrigem
+}));
 
 // Cria um limitador para evitar excesso de tentativas de cadastro na newsletter
 const limitarNewsletter = rateLimit({
@@ -58,7 +61,7 @@ const limitarNewsletter = rateLimit({
 });
 
 // Cria o endereço inicial da API, usado para verificar se o servidor está funcionando
-app.get('/', (req, res) => {
+app.get('/api/health', (req, res) => {
     res.send('API da Dengo de Pata funcionando!');
 });
 
@@ -162,7 +165,28 @@ app.post('/api/newsletter', limitarNewsletter, async (req, res) => {
     }
 });
 
-// Inicia o servidor e permite que ele receba solicitações
-app.listen(PORT, () => {
-    console.log(`Servidor rodando na porta ${PORT}`);
-});
+// Montagem opcional do bundle estático para frontend e API na mesma origem.
+app.use('/api', (req, res) => res.status(404).json({ mensagem: 'Rota não encontrada.' }));
+if (process.env.DENGO_STATIC_DIR) {
+    const requested = process.env.DENGO_STATIC_DIR;
+    if (!path.isAbsolute(requested)) throw new Error('Use um caminho absoluto para o bundle.');
+    const dist = realpathSync(requested);
+    const project = realpathSync(path.resolve(__dirname, '..'));
+    if (!['dist', 'build', 'public'].includes(path.basename(dist)) ||
+        project === dist || project.startsWith(dist + path.sep) ||
+        dist === __dirname || dist.startsWith(__dirname + path.sep) ||
+        !statSync(path.join(dist, 'index.html')).isFile()) {
+        throw new Error('DENGO_STATIC_DIR deve apontar para o bundle, não para o código.');
+    }
+    app.use(express.static(dist, { dotfiles: 'deny', extensions: ['html'] }));
+} else {
+    app.get('/', (req, res) => res.send('API da Dengo de Pata funcionando!'));
+}
+
+if (require.main === module) {
+    const host = process.env.DENGO_BIND_HOST;
+    const onListen = () => console.log('Servidor rodando na porta ' + PORT);
+    if (host) app.listen(PORT, host, onListen);
+    else app.listen(PORT, onListen);
+}
+module.exports = app;
