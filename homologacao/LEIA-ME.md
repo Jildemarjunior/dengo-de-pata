@@ -1,0 +1,12 @@
+# Dengo de Pata · homologação privada
+Base funcional: lbdantas-creator/landing-pet, commit 217843938a32bc6f467c0ccf651d85353406b814. O HTML aprovado é referência de UX, não é a aplicação conectada. Este pacote ainda não está publicado e não substitui o site oficial.
+
+## Subir sem usar produção
+1. Provisionar PostgreSQL isolado, com banco chamado `dengo_homologacao`, sem dados ou credenciais de produção. Aplicar `backend/db/schema.sql` nesse banco e provisionar duas contas de cliente fictícias e uma de dono (senhas com hash bcrypt, nunca em texto no SQL versionado). Cadastrar um produto de teste com estoque 1; para o teste de duas solicitações, criar ambas antes da confirmação.
+2. Instalar `npm ci --prefix backend`. Configurar somente no ambiente: `PREVIEW_DATABASE_URL`, `PREVIEW_PASSWORD` (16 caracteres ou mais, exclusiva, não versionar) e `PREVIEW_ORIGIN` (URL exata do serviço). Em hospedagem HTTPS, configurar `NODE_ENV=production`. Iniciar com `node homologacao/serve.cjs`; login da barreira da prévia: usuário `equipe` e senha definida no ambiente. A conta de lojista continua sendo uma conta própria, com o papel atribuído no banco de teste.
+3. Validar a página em duas sessões: cliente envia pedido com **Pagar na retirada**; confirmar número, total e persistência após recarregar; segundo cliente não vê o pedido; lojista confirma, confere estoque 0, repete confirmação e verifica que não baixa outra vez. Conferir fluxo até **Concluído** e histórico do cliente.
+4. Não habilitar cobrança, cadastro público ou operação real. Nesta prévia, recuperação de senha, newsletter e cadastro público são bloqueados; os contatos de WhatsApp da base foram neutralizados. O ambiente não faz proxy para o Render oficial.
+5. Em produção seria uma etapa diferente: revisar consentimento e necessidade de CPF, autenticação, gestão de segredos, backup e restauração, testes de múltiplas confirmações concorrentes, frete e permissões da equipe antes de aceitar clientes.
+
+## Reproduzir o ensaio em SQL
+Com Node 24, em uma cópia de teste: `npm install --no-save --ignore-scripts @electric-sql/pglite` na raiz e `npm ci --prefix backend`; então `node homologacao/smoke.cjs`. O script usa uma instância PostgreSQL/PGlite em diretório temporário e reabre o banco durante o teste, sem conectar ao banco remoto. Valida o fluxo pela API; não substitui o teste do navegador nem a persistência do banco hospedado entre reinícios.

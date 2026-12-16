@@ -4,7 +4,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
     <meta
         name="description"
@@ -49,13 +49,13 @@
                     type="button"
                     data-action="open-premium"
                 >
-                    <span>✦</span>
+                    <span><svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg></span>
                     Tornar-se Premium
                 </button>
 
                 <!-- Visible only for Premium members -->
                 <span class="premium-label" id="premiumLabel" hidden>
-                    ✦ Clube Dengo Premium
+                    <svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg> Clube Dengo Premium
                 </span>
 
                 <!-- Notifications -->
@@ -65,7 +65,7 @@
                     type="button"
                     aria-label="Notificações"
                 >
-                    ♡
+                    <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3.1.8 4 2.1C12.9 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9z"/></svg>
                     <span class="notification-count" id="notificationCount">
                         2
                     </span>
@@ -93,7 +93,7 @@
                     </p>
 
                     <h1>
-                        Olá, <span id="customerName">Cliente</span>! ♡
+                        Olá, <span id="customerName">Cliente</span>! <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3.1.8 4 2.1C12.9 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9z"/></svg>
                     </h1>
 
                 </div>
@@ -104,7 +104,7 @@
 
                     <div class="points-card-content">
 
-                        <span>SEUS PONTOS</span>
+                        <span>Seus pontos</span>
 
                         <h2>
                             <span id="homePoints">0</span>
@@ -121,7 +121,7 @@
                             type="button"
                             data-navigate="pontos"
                         >
-                            Ver meus pontos →
+                            Ver meus pontos <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg>
                         </button>
 
                     </div>
@@ -129,13 +129,13 @@
                 </article>
 
 
-                <!-- Destaque para as consultas veterinárias online -->
+                <!-- Destaque para as consultas veterinárias -->
                 <section class="teleconsulta-destaque">
 
                     <div class="teleconsulta-texto">
-                        <span class="teleconsulta-etiqueta">CLUBE DENGO • CUIDADO ONLINE</span>
+                        <span class="teleconsulta-etiqueta">Clube Dengo • Consultas veterinárias</span>
 
-                        <h2>Cuidado veterinário sem sair de casa.</h2>
+                        <h2>Consulta presencial ou por teleconsulta.</h2>
 
                         <p>
                             Conte com veterinários parceiros para cuidar da saúde
@@ -150,31 +150,17 @@
                         </button>
                     </div>
 
-                    <div class="teleconsulta-profissionais">
-                        <article>
-                            <div class="teleconsulta-avatar">MA</div>
-                            <strong>Dra. Marina Alves</strong>
-                            <span>Clínica geral</span>
-                        </article>
-
-                        <article>
-                            <div class="teleconsulta-avatar">RM</div>
-                            <strong>Dr. Rafael Martins</strong>
-                            <span>Dermatologia</span>
-                        </article>
-
-                        <article>
-                            <div class="teleconsulta-avatar">CR</div>
-                            <strong>Dra. Camila Rocha</strong>
-                            <span>Nutrição animal</span>
-                        </article>
+                    <!-- Preenchido só com veterinários cadastrados
+                         na loja (GET /api/veterinarios). -->
+                    <div class="teleconsulta-profissionais" id="teleconsultaProfissionais">
+                        <p class="veterinarios-vazio">Carregando veterinários da loja…</p>
                     </div>
                     <!-- Informações do veterinário selecionado -->
                     <div class="teleconsulta-perfil" id="teleconsultaPerfil">
-                        <p>Selecione um veterinário para conhecer seu perfil.</p>
+                        <p>Os veterinários cadastrados pela loja aparecem aqui.</p>
                     </div>
 
-                    <small>Profissionais fictícios para demonstração da plataforma.</small>
+                    <small id="teleconsultaNota">Carregando veterinários da loja…</small>
 
                 </section>
 
@@ -192,7 +178,7 @@
                             type="button"
                             data-navigate="pets"
                         >
-                            <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
+                            <img class="quick-icon"  src="../img/pets.png" alt="">
                             <span>Meus pets</span>
                         </button>
 
@@ -201,7 +187,7 @@
                             type="button"
                             data-navigate="agenda"
                         >
-                            <img class="quick-icon"  src="../img/agenda.png" alt="" width="27px">
+                            <img class="quick-icon"  src="../img/agenda.png" alt="">
                             <span>Agendamentos</span>
                         </button>
 
@@ -210,7 +196,7 @@
                             type="button"
                             data-navigate="compras"
                         >
-                            <img src="../img/compra.png" alt="" width="30px" width="27px">
+                            <img class="quick-icon" src="../img/compra.png" alt="">
                             <span>Minhas compras</span>
                         </button>
 
@@ -219,7 +205,7 @@
                             type="button"
                             data-navigate="meu-clube"
                         >
-                            <img class="quick-icon"  src="../img/ponto.png" alt="" width="27px">
+                            <img class="quick-icon"  src="../img/ponto.png" alt="">
                             <span>Meu Clube</span>
                         </button>
 
@@ -250,7 +236,7 @@
                     >
 
                         <div class="empty-state">
-                            <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
+                            <img class="quick-icon"  src="../img/pets.png" alt="">
                             <p>Você ainda não tem agendamentos.</p>
                             <a href="../index.html#servicos">
                                 Conhecer nossos serviços
@@ -281,7 +267,7 @@
                     <div class="pets-preview" id="homePets">
 
                         <div class="empty-state">
-                            <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
+                            <img class="quick-icon"  src="../img/pets.png" alt="">
                             <p>Cadastre seu primeiro pet!</p>
                             <button
                                 type="button"
@@ -291,6 +277,15 @@
                         </div>
 
                     </div>
+
+                    <button
+                        class="primary-button add-pet-home-button"
+                        type="button"
+                        id="addPetHomeButton"
+                    >
+                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+                        Cadastrar pet
+                    </button>
 
                 </section>
 
@@ -314,7 +309,7 @@
                     <div id="homePurchases">
 
                         <div class="empty-state">
-                            <img src="../img/compra.png" alt="" width="30px">
+                            <img class="quick-icon" src="../img/compra.png" alt="">
                             <p>Suas compras aparecerão aqui.</p>
                         </div>
 
@@ -378,6 +373,74 @@
                     <h2>Cadastrar novo pet</h2>
 
                     <form id="petForm">
+
+                        <!-- Imagem do pet: foto própria ou modelo
+                             ilustrado por raça, como na página
+                             principal (Meus pets). -->
+                        <div class="foto-pet-clube">
+                            <div
+                                class="previa-pet-clube"
+                                id="petPhotoPreview"
+                                aria-hidden="true"
+                            ></div>
+                            <div class="acoes-foto-pet-clube">
+                                <p class="titulo-foto-pet-clube">Imagem do pet</p>
+                                <p class="ajuda-foto-pet-clube">
+                                    Carregue a foto do seu pet ou escolha um
+                                    modelo ilustrado pela raça. A foto real
+                                    aparece no lugar do modelo.
+                                </p>
+                                <div class="botoes-foto-pet-clube">
+                                    <button
+                                        type="button"
+                                        id="uploadPetPhotoButton"
+                                    >
+                                        Carregar foto do pet
+                                    </button>
+                                    <button
+                                        type="button"
+                                        id="removePetPhotoButton"
+                                        hidden
+                                    >
+                                        Remover foto
+                                    </button>
+                                    <button
+                                        type="button"
+                                        id="removePetModelButton"
+                                        hidden
+                                    >
+                                        Sem modelo
+                                    </button>
+                                </div>
+                                <input
+                                    type="file"
+                                    id="petPhotoFile"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    hidden
+                                >
+                                <p
+                                    class="erro-foto-pet-clube"
+                                    id="petPhotoError"
+                                    role="alert"
+                                    hidden
+                                ></p>
+                            </div>
+                        </div>
+
+                        <div class="modelos-pet-clube">
+                            <span
+                                class="rotulo-modelos-pet-clube"
+                                id="petModelsLabel"
+                            >
+                                Ou escolha um modelo por raça
+                            </span>
+                            <div
+                                class="grade-modelos-pet-clube"
+                                id="petModelGrid"
+                                role="listbox"
+                                aria-labelledby="petModelsLabel"
+                            ></div>
+                        </div>
 
                         <label for="petName">Nome do pet</label>
                         <input
@@ -464,7 +527,7 @@
                 <div class="pets-list" id="petsList">
 
                     <div class="empty-state">
-                        <img class="quick-icon"  src="../img/pets.png" alt="" width="27px">
+                        <img class="quick-icon"  src="../img/pets.png" alt="">
                         <p>Nenhum pet cadastrado ainda.</p>
                     </div>
 
@@ -581,9 +644,9 @@
                 <!-- Atalho para consultas veterinárias -->
                 <section class="consultation-card">
 
-                    <img class="quick-icon"  src="../img/vet.png" alt="" width="27px">
+                    <img class="quick-icon"  src="../img/vet.png" alt="">
 
-                    <h2>Consultas veterinárias on-line</h2>
+                    <h2>Consultas veterinárias</h2>
 
                     <p>
                         Cuide da saúde do seu pet com profissionais
@@ -623,11 +686,27 @@
                 </div>
 
 
+                <section class="consultation-modality-tab" aria-labelledby="consultationModalityTabTitle">
+                    <h2 id="consultationModalityTabTitle">Como você quer ser atendido?</h2>
+                    <p>Escolha a modalidade para ver os veterinários que atendem desse jeito.</p>
+                    <div class="consultation-modality-options" role="radiogroup" aria-label="Modalidade da consulta">
+                        <label class="consultation-modality-option selecionado">
+                            <input type="radio" name="consultationTabModality" value="presencial" checked>
+                            <span>Presencial</span>
+                        </label>
+                        <label class="consultation-modality-option">
+                            <input type="radio" name="consultationTabModality" value="teleconsulta">
+                            <span>Teleconsulta</span>
+                        </label>
+                    </div>
+                    <p class="consultation-modality-note" id="consultationModalityNote"></p>
+                </section>
+
                 <!-- Aviso de desconto Premium -->
                 <div class="consultation-benefit" id="consultationBenefit">
 
                     <p>
-                        ✦ Assinantes Premium têm 15% de desconto
+                        <svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg> Assinantes Premium têm 15% de desconto
                         nas consultas elegíveis.
                     </p>
 
@@ -657,7 +736,7 @@
                         class="back-button"
                         data-action="back-to-veterinarians"
                     >
-                        ← Voltar aos veterinários
+                        <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12H5"/><path d="M11 6l-6 6 6 6"/></svg> Voltar aos veterinários
                     </button>
 
                     <div id="veterinarianProfileContent">
@@ -685,6 +764,31 @@
                     <h2>Agendar consulta</h2>
 
                     <form id="consultationForm">
+
+                        <label for="consultationVeterinarian">
+                            Veterinário da consulta
+                        </label>
+
+                        <select
+                            id="consultationVeterinarian"
+                            name="consultationVeterinarian"
+                        >
+                            <option value="">Carregando veterinários…</option>
+                        </select>
+
+                        <div id="consultationModality" hidden>
+                            <p>Como você quer ser atendido?</p>
+                            <div class="consultation-modality-options" role="radiogroup" aria-label="Modalidade da consulta">
+                                <label class="consultation-modality-option">
+                                    <input type="radio" name="consultationModalityChoice" value="presencial">
+                                    <span>Presencial</span>
+                                </label>
+                                <label class="consultation-modality-option">
+                                    <input type="radio" name="consultationModalityChoice" value="teleconsulta">
+                                    <span>Teleconsulta</span>
+                                </label>
+                            </div>
+                        </div>
 
                         <label for="consultationPet">
                             Qual pet será atendido?
@@ -726,14 +830,16 @@
                             <p>Valor da consulta</p>
 
                             <strong id="consultationPrice">
-                                R$ 0,00
+                                A confirmar
                             </strong>
 
                             <p id="consultationDiscount"></p>
 
+                            <p id="consultationSummary"></p>
+
                             <p>
-                                O pagamento será realizado antes da
-                                confirmação do agendamento.
+                                A loja confirma o agendamento depois
+                                do envio da solicitação.
                             </p>
 
                         </div>
@@ -770,15 +876,25 @@
                             e cancelamento.
                         </label>
 
+                        <p id="consultationResult" aria-live="polite"></p>
+
                         <button
                             type="submit"
                             class="primary-button"
+                            id="consultationSubmit"
                         >
-                            Continuar para pagamento
+                            Solicitar agendamento
                         </button>
 
                     </form>
 
+                </section>
+
+                <section class="my-consultations" aria-labelledby="myConsultationsTitle">
+                    <h2 id="myConsultationsTitle">Suas consultas</h2>
+                    <div class="appointments-list" id="consultationAppointments">
+                        <div class="empty-state"><p>Carregando suas consultas…</p></div>
+                    </div>
                 </section>
 
             </section>
@@ -805,7 +921,7 @@
 
                 <article class="points-card">
 
-                    <span>SEU SALDO DISPONÍVEL</span>
+                    <span>Seu saldo disponível</span>
 
                     <h2>
                         <span id="pointsBalance">0</span>
@@ -907,7 +1023,7 @@
                     >
                         <img class="quick-icon"  src="../img/perfil.png" alt="">
                         Meus dados
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                     <button
@@ -916,7 +1032,7 @@
                     >
                         <img class="quick-icon"  src="../img/compra.png" alt="">
                         Minhas compras
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                 </section>
@@ -933,7 +1049,7 @@
                     >
                         <img class="quick-icon"  src="../img/ajuda.png" alt="">
                         Central de ajuda
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                     <button
@@ -942,7 +1058,7 @@
                     >
                         <img class="quick-icon"  src="../img/atendimento.png" alt="">
                         Meus atendimentos
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                 </section>
@@ -959,7 +1075,7 @@
                     >
                         <img class="quick-icon"  src="../img/notificação.png" alt="">
                         Preferências de notificações
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                     <button
@@ -968,7 +1084,7 @@
                     >
                         <img class="quick-icon"  src="../img/seguranca.png" alt="">
                         Segurança da conta
-                        <span>→</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg></span>
                     </button>
 
                 </section>
@@ -998,7 +1114,7 @@
                     class="back-button"
                     data-navigate="perfil"
                 >
-                    ← Voltar ao perfil
+                    <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12H5"/><path d="M11 6l-6 6 6 6"/></svg> Voltar ao perfil
                 </button>
 
                 <h1>Meus dados</h1>
@@ -1113,7 +1229,7 @@
                     <!-- Plano gratuito -->
                     <article class="membership-plan free-plan">
                         <div class="plan-heading">
-                            <span class="plan-eyebrow">PARA COMEÇAR</span>
+                            <span class="plan-eyebrow">Para começar</span>
                             <h2>Clube Dengo</h2>
                             <p>Seu cuidado começa aqui.</p>
                             <div class="plan-price">
@@ -1130,11 +1246,11 @@
                                 <li>Histórico de compras e agendamentos.</li>
                                 <li>1 ponto a cada R$ 1 elegível.</li>
                                 <li>Resgate de pontos em compras.</li>
-                                <li>Acesso às consultas veterinárias on-line.</li>
+                                <li>Acesso às consultas veterinárias.</li>
                             </ul>
 
                             <div class="plan-current" id="freePlanCurrent">
-                                <span>✓</span> Você está neste plano
+                                <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12.5l5 5L20 6.5"/></svg></span> Você está neste plano
                             </div>
 
                             <button
@@ -1149,11 +1265,11 @@
 
                     <!-- Plano Premium -->
                     <article class="membership-plan premium-plan">
-                        <div class="premium-plan-ribbon">MAIS VANTAGENS PARA SEU PET</div>
+                        <div class="premium-plan-ribbon">Mais vantagens para seu pet</div>
 
                         <div class="plan-heading">
-                            <span class="plan-eyebrow">CLUBE DENGO</span>
-                            <h2>✦ Premium</h2>
+                            <span class="plan-eyebrow">Clube Dengo</span>
+                            <h2><svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg> Premium</h2>
                             <p>Um cuidado especial em cada detalhe.</p>
 
                             <div class="plan-price">
@@ -1164,7 +1280,7 @@
 
                         <div id="premiumMembershipContent" hidden>
                             <div class="plan-current">
-                                <span>✓</span> Você já é Premium
+                                <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12.5l5 5L20 6.5"/></svg></span> Você já é Premium
                             </div>
                         </div>
 
@@ -1260,7 +1376,7 @@
                         type="button"
                         data-action="back-to-purchases"
                     >
-                        ← Voltar às compras
+                        <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20 12H5"/><path d="M11 6l-6 6 6 6"/></svg> Voltar às compras
                     </button>
 
                     <h2>Detalhes do pedido</h2>
@@ -1378,7 +1494,7 @@
                     </p>
 
                     <a
-                        href="https://wa.me/SEUNUMERO"
+                        href="https://wa.me/5500000000000?text=Ol%C3%A1%21%20Preciso%20de%20ajuda%20com%20minha%20conta%20no%20Clube%20Dengo."
                         target="_blank"
                         rel="noopener noreferrer"
                         class="whatsapp-button"
@@ -1488,6 +1604,8 @@
                 class="content-section"
                 id="notificacoes"
                 data-section="notificacoes"
+            
+                hidden
             >
 
                 <div class="page-heading">
@@ -1511,7 +1629,7 @@
 
                 <div class="notifications-empty">
                     <div class="notifications-empty-icon">
-                        <span>♡</span>
+                        <span><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3.1.8 4 2.1C12.9 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9z"/></svg></span>
                     </div>
 
                     <h3>Tudo tranquilo por aqui!</h3>
@@ -1529,13 +1647,18 @@
                     <h2>Preferências de comunicação</h2>
 
                     <p>
-                        Escolha onde deseja receber novidades e ofertas.
+                        Escolha se quer receber novidades e ofertas
+                        quando houver campanhas. Sua preferência fica
+                        guardada na sua conta; por enquanto, ainda não
+                        enviamos ofertas por e-mail nem por WhatsApp.
                     </p>
 
                     <label>
                         <input
                             type="checkbox"
                             id="emailPromotions"
+                            aria-describedby="notificationPreferencesStatus"
+                            disabled
                         >
                         Receber ofertas por e-mail
                     </label>
@@ -1544,16 +1667,49 @@
                         <input
                             type="checkbox"
                             id="whatsappPromotions"
+                            aria-describedby="notificationPreferencesStatus"
+                            disabled
                         >
                         Receber ofertas por WhatsApp
                     </label>
 
-                    <button
-                        type="button"
-                        id="saveNotificationPreferences"
+                    <p
+                        class="notification-preferences-status"
+                        id="notificationPreferencesStatus"
+                        role="status"
+                        aria-live="polite"
                     >
-                        Salvar preferências
-                    </button>
+                        Carregando suas preferências...
+                    </p>
+
+                    <div class="notification-preferences-actions">
+
+                        <button
+                            type="button"
+                            id="saveNotificationPreferences"
+                            disabled
+                        >
+                            Salvar preferências
+                        </button>
+
+                        <button
+                            type="button"
+                            id="retryNotificationPreferences"
+                            hidden
+                        >
+                            Tentar carregar de novo
+                        </button>
+
+                        <a
+                            class="notification-preferences-login"
+                            id="notificationPreferencesLogin"
+                            href="../index.html"
+                            hidden
+                        >
+                            Entrar na minha conta
+                        </a>
+
+                    </div>
 
                 </section>
 
@@ -1584,14 +1740,14 @@
                         type="button"
                         data-action="change-password"
                     >
-                        Alterar senha →
+                        Alterar senha <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg>
                     </button>
 
                     <button
                         type="button"
                         id="logoutAllButton"
                     >
-                        Sair da conta →
+                        Sair da conta <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12h15"/><path d="M13 6l6 6-6 6"/></svg>
                     </button>
 
                 </div>
@@ -1616,6 +1772,12 @@
                 data-navigate="pets">
                 <img src="../img/pets.png" class="nav-icon" alt="">
                 <span>Pets</span>
+            </button>
+
+            <button type="button" class="nav-item"
+                data-navigate="consultas">
+                <img src="../img/vet.png" class="nav-icon" alt="">
+                <span>Consultas</span>
             </button>
 
             <button type="button" class="nav-item"
@@ -1659,13 +1821,13 @@
                         data-action="close-premium"
                         aria-label="Fechar janela"
                     >
-                        &times;
+                        <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
                     </button>
 
                     <div class="premium-modal-header">
-                            <span class="premium-modal-eyebrow">UM CUIDADO AINDA MAIS ESPECIAL</span>
+                            <span class="premium-modal-eyebrow">Um cuidado ainda mais especial</span>
 
-                            <div class="premium-modal-icon">✦</div>
+                            <div class="premium-modal-icon"><svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg></div>
 
                             <h2 id="premiumModalTitle">
                                 Faça parte do Clube Dengo Premium
@@ -1678,7 +1840,7 @@
                         </div>
 
                         <div class="premium-modal-price">
-                            <span>INVESTIMENTO MENSAL</span>
+                            <span>Investimento mensal</span>
 
                             <div>
                                 <strong>R$ 29,90</strong>
@@ -1692,7 +1854,7 @@
                             <h3>Seus benefícios exclusivos</h3>
 
                             <article class="premium-modal-benefit">
-                                <span class="benefit-icon">✧</span>
+                                <span class="benefit-icon"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg></span>
                                 <div>
                                     <strong>29 pontos todo mês</strong>
                                     <p>Receba 29 pontos após a confirmação do pagamento de cada mensalidade.</p>
@@ -1700,15 +1862,15 @@
                             </article>
 
                             <article class="premium-modal-benefit">
-                                <span class="benefit-icon">♡</span>
+                                <span class="benefit-icon"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20.5C7 16.5 3.5 13.3 3.5 9.6 3.5 7 5.5 5 8 5c1.6 0 3.1.8 4 2.1C12.9 5.8 14.4 5 16 5c2.5 0 4.5 2 4.5 4.6 0 3.7-3.5 6.9-8.5 10.9z"/></svg></span>
                                 <div>
                                     <strong>15% de desconto em teleconsultas</strong>
-                                    <p>Economize em consultas veterinárias on-line elegíveis enquanto sua assinatura estiver ativa.</p>
+                                    <p>Economize em consultas veterinárias elegíveis enquanto sua assinatura estiver ativa.</p>
                                 </div>
                             </article>
 
                             <article class="premium-modal-benefit">
-                                <span class="benefit-icon">✿</span>
+                                <span class="benefit-icon"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="2.4"/><path d="M12 9.6c-1.8-1.2-2.4-3.4-1.2-5 1.5.2 2.7 1.6 2.7 3.2 0 .7-.5 1.4-1.5 1.8zM14.2 10.8c.2-2.1 1.8-3.7 3.8-3.7.6 1.4-.2 3.1-1.7 3.8-.6.3-1.4.2-2.1-.1zM14.4 13.2c1.9-.9 4.1-.4 5.2 1.2-1 1.1-2.9 1.3-4.2.4-.6-.4-.9-1-1-1.6zM12 14.4c1.8 1.2 2.4 3.4 1.2 5-1.5-.2-2.7-1.6-2.7-3.2 0-.7.5-1.4 1.5-1.8zM9.8 13.2c-.2 2.1-1.8 3.7-3.8 3.7-.6-1.4.2-3.1 1.7-3.8.6-.3 1.4-.2 2.1.1zM9.6 10.8c-1.9.9-4.1.4-5.2-1.2 1-1.1 2.9-1.3 4.2-.4.6.4.9 1 1 1.6z"/></svg></span>
                                 <div>
                                     <strong>R$ 10 de crédito para banho e tosa</strong>
                                     <p>Ganhe R$ 10 de desconto por mês, exclusivamente em banho e tosa. O crédito não acumula e expira ao final do mês.</p>
@@ -1724,7 +1886,7 @@
                             </article>
 
                             <article class="premium-modal-benefit">
-                                <span class="benefit-icon">✦</span>
+                                <span class="benefit-icon"><svg class="icone-svg" viewBox="0 0 24 24" fill="currentColor" stroke="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.8 6.2L20 11l-6.2 1.8L12 19l-1.8-6.2L4 11l6.2-1.8z"/></svg></span>
                                 <div>
                                     <strong>Prioridade nos agendamentos</strong>
                                     <p>Tenha prioridade nas solicitações, conforme a disponibilidade dos horários.</p>

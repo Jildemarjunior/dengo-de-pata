@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: dengo-pata-homologacao
+    runtime: node
+    plan: free
+    branch: homologacao/pedidos-e-painel
+    buildCommand: npm ci --prefix backend
+    startCommand: node homologacao/serve.cjs
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PREVIEW_ORIGIN
+        sync: false
+      - key: PREVIEW_DATABASE_URL
+        sync: false
+      - key: PREVIEW_PASSWORD
+        sync: false

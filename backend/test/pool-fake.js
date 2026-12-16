@@ -1,0 +1,1556 @@
+// Banco falso dos testes: imita as consultas que as rotas fazem,
+// guardando os dados em memória.
+//
+// Ele reconhece cada consulta pelo começo do SQL (normalizado) e aplica
+// as mesmas regras importantes do PostgreSQL: unicidade de e-mail/CPF,
+// um agendamento ativo por horário (consulta com veterinário é
+// única por veterinário+horário; os demais, por serviço+horário),
+// sessões expiradas, etc.
+// Assim os testes exercitam as rotas de verdade, sem precisar de um
+// PostgreSQL instalado.
+//
+// Como o pg de verdade, os ids (bigint) voltam como STRING. As
+// comparações internas usam mesmoId() para imitar a coerção que o
+// PostgreSQL faz ao comparar bigint com número no SQL; as rotas é
+// que precisam lidar com id string ao montar Map/comparar em JS.
+
+function mesmoId(a, b) {
+    return String(a) === String(b);
+}
+
+class PoolFake {
+    constructor() {
+        this.newsletter = [];
+        this.clientes = [];
+        this.sessoes = [];
+        this.tokensRedefinicao = [];
+        this.pets = [];
+        this.agendamentos = [];
+        this.produtos = [];
+        this.pedidos = [];
+        this.itensPedido = [];
+        this.areasEntrega = [];
+        this.servicos = [];
+        this.veterinarios = [];
+        // Linha única de configurações; null simula banco sem a linha
+        // (a API usa o padrão: retirada ativa, WhatsApp da dona e
+        // frete R$ 8,00 + R$ 1,50/km do Shopping Barra).
+        this.configuracaoLoja = null;
+        // true simula banco pré-migração 006: consultar as colunas de
+        // frete de store_settings falha com 42703, como no PostgreSQL.
+        this.semColunasFrete = false;
+        this.bancoFora = false;
+        this.proximosIds = {
+            clientes: 1,
+            pets: 1,
+            agendamentos: 1,
+            produtos: 1,
+            pedidos: 1,
+            itensPedido: 1,
+            areasEntrega: 1,
+            servicos: 1,
+            veterinarios: 1
+        };
+    }
+
+    novoId(tabela) {
+        return String(this.proximosIds[tabela]++);
+    }
+
+    async connect() {
+        return {
+            query: (sql, params) => this.query(sql, params),
+            release: () => {}
+        };
+    }
+
+    erroDuplicado(constraint) {
+        const erro = new Error('duplicate key');
+        erro.code = '23505';
+        erro.constraint = constraint;
+        return erro;
+    }
+
+    // Aplica um UPDATE dinâmico ("campo = $3, outro = $4, updated_at =
+    // NOW()") sobre o registro, usando os parâmetros a partir do índice
+    // informado.
+    aplicarUpdate(registro, consulta, params, primeiroParametro) {
+        const trechoSet = consulta
+            .slice(consulta.indexOf(' SET ') + 5, consulta.indexOf(' WHERE '));
+
+        for (const atribuicao of trechoSet.split(', ')) {
+            const casamento = atribuicao.match(/^(\w+) = \$(\d+)$/);
+
+            if (casamento) {
+                registro[casamento[1]] = params[Number(casamento[2]) - 1];
+            } else if (atribuicao === 'ativo = FALSE') {
+                registro.ativo = false;
+            }
+        }
+
+        registro.updated_at = new Date();
+        void primeiroParametro;
+    }
+
+    async query(sql, params = []) {
+        if (this.bancoFora) {
+            throw new Error('banco indisponível (simulado)');
+        }
+
+        const consulta = sql.replace(/\s+/g, ' ').trim();
+
+        if (consulta === 'SELECT 1') {
+            return { rows: [{ '?column?': 1 }] };
+        }
+
+        if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(consulta) ||
+            consulta.startsWith('SAVEPOINT ') ||
+            consulta.startsWith('RELEASE SAVEPOINT ') ||
+            consulta.startsWith('ROLLBACK TO SAVEPOINT ')) {
+            return { rows: [] };
+        }
+
+        // Migração automática de CPF: contas com CPF em texto e sem
+        // hash ainda.
+        if (consulta.startsWith('SELECT id, cpf FROM customers')) {
+            return {
+                rows: this.clientes
+                    .filter(cliente => cliente.cpf && !cliente.cpf_hash)
+                    .map(cliente => ({ id: cliente.id, cpf: cliente.cpf }))
+            };
+        }
+
+        if (consulta.startsWith('UPDATE customers') &&
+            consulta.includes('cpf_hash = $2')) {
+            const [id, cpf_hash, cpf_ultimos_digitos] = params;
+            if (this.clientes.some(cliente =>
+                !mesmoId(cliente.id, id) &&
+                cliente.cpf_hash === cpf_hash)) {
+                throw this.erroDuplicado('customers_cpf_hash_unique');
+            }
+            const cliente = this.clientes.find(item =>
+                mesmoId(item.id, id));
+            if (cliente) {
+                cliente.cpf_hash = cpf_hash;
+                cliente.cpf_ultimos_digitos = cpf_ultimos_digitos;
+                cliente.cpf = null;
+            }
+            return { rows: [] };
+        }
+
+        // ---------- preferências de comunicação (migração 011) ----------
+        if (consulta.startsWith('SELECT ofertas_email, ofertas_whatsapp')) {
+            const [id] = params;
+            const cliente = this.clientes.find(
+                item => mesmoId(item.id, id)
+            );
+            if (!cliente) {
+                return { rows: [] };
+            }
+            return {
+                rows: [{
+                    ofertas_email: cliente.ofertas_email === true,
+                    ofertas_whatsapp: cliente.ofertas_whatsapp === true,
+                    preferencias_comunicacao_atualizadas_em:
+                        cliente.preferencias_comunicacao_atualizadas_em ??
+                        null
+                }]
+            };
+        }
+
+        if (consulta.startsWith('UPDATE customers') &&
+            consulta.includes('preferencias_comunicacao_atualizadas_em = NOW()')) {
+            const [id] = params;
+            const cliente = this.clientes.find(
+                item => mesmoId(item.id, id)
+            );
+            if (!cliente) {
+                return { rows: [] };
+            }
+            // Aplica só as atribuições ofertas_* = $n do SET.
+            const trechoSet = consulta.slice(
+                consulta.indexOf(' SET ') + 5,
+                consulta.indexOf(' WHERE ')
+            );
+            for (const atribuicao of trechoSet.split(', ')) {
+                const casamento = atribuicao.match(
+                    /^(ofertas_email|ofertas_whatsapp) = \$(\d+)$/
+                );
+                if (casamento) {
+                    cliente[casamento[1]] =
+                        params[Number(casamento[2]) - 1];
+                }
+            }
+            cliente.preferencias_comunicacao_atualizadas_em = new Date();
+            return {
+                rows: [{
+                    ofertas_email: cliente.ofertas_email === true,
+                    ofertas_whatsapp: cliente.ofertas_whatsapp === true,
+                    preferencias_comunicacao_atualizadas_em:
+                        cliente.preferencias_comunicacao_atualizadas_em
+                }]
+            };
+        }
+
+        // ---------- newsletter ----------
+        if (consulta.startsWith('INSERT INTO newsletter')) {
+            const [nome, email, whatsapp, preferencia] = params;
+
+            if (this.newsletter.some(item => item.email === email)) {
+                throw this.erroDuplicado('newsletter_email_unique');
+            }
+
+            this.newsletter.push({ nome, email, whatsapp, preferencia });
+            return { rows: [] };
+        }
+
+        // ---------- contas (clientes, funcionários, dono) ----------
+        if (consulta.startsWith('INSERT INTO customers')) {
+            // Com a proteção de CPF ativa, a rota grava HMAC + últimos
+            // dígitos e cpf NULL; sem a chave, grava o CPF em texto
+            // (comportamento antigo). Os parâmetros mudam de posição.
+            const protegido = consulta.includes('cpf_hash');
+            const [full_name, cpfOuHash, ultimosOuEmail] = params;
+            const cpf = protegido ? null : cpfOuHash;
+            const cpf_hash = protegido ? cpfOuHash : null;
+            const cpf_ultimos_digitos = protegido ? ultimosOuEmail : null;
+            const email = protegido ? params[3] : params[2];
+            const password_hash = protegido ? params[4] : params[3];
+            const whatsapp = protegido ? params[5] : params[4];
+            const role = consulta.includes("'funcionario'")
+                ? 'funcionario'
+                : 'cliente';
+
+            if (cpf && this.clientes.some(cliente => cliente.cpf === cpf)) {
+                throw this.erroDuplicado('customers_cpf_unique');
+            }
+
+            if (cpf_hash && this.clientes.some(
+                cliente => cliente.cpf_hash === cpf_hash
+            )) {
+                throw this.erroDuplicado('customers_cpf_hash_unique');
+            }
+
+            if (this.clientes.some(cliente => cliente.email === email)) {
+                throw this.erroDuplicado('customers_email_unique');
+            }
+
+            const cliente = {
+                id: this.novoId('clientes'),
+                full_name,
+                cpf,
+                cpf_hash,
+                cpf_ultimos_digitos,
+                email,
+                password_hash,
+                whatsapp,
+                role,
+                ativo: true,
+                // Migração 011: opt-in, ofertas desligadas por
+                // padrão e sem carimbo de mexida.
+                ofertas_email: false,
+                ofertas_whatsapp: false,
+                preferencias_comunicacao_atualizadas_em: null,
+                created_at: new Date()
+            };
+            this.clientes.push(cliente);
+
+            return {
+                rows: [{
+                    id: cliente.id,
+                    full_name,
+                    email,
+                    whatsapp,
+                    role,
+                    ativo: true,
+                    created_at: cliente.created_at
+                }]
+            };
+        }
+
+        if (consulta.startsWith('INSERT INTO customer_sessions')) {
+            const [customer_id, token_hash, expires_at] = params;
+            this.sessoes.push({ customer_id, token_hash, expires_at });
+            return { rows: [] };
+        }
+
+        if (consulta.startsWith('DELETE FROM customer_sessions') &&
+            consulta.includes('expires_at <= NOW()')) {
+            const [customer_id] = params;
+            this.sessoes = this.sessoes.filter(sessao =>
+                !(mesmoId(sessao.customer_id, customer_id) &&
+                    sessao.expires_at <= new Date())
+            );
+            return { rows: [] };
+        }
+
+        if (consulta.startsWith('DELETE FROM customer_sessions') &&
+            consulta.includes('NOT IN')) {
+            const [customer_id, limite] = params;
+            const doCliente = this.sessoes
+                .filter(sessao => mesmoId(sessao.customer_id, customer_id))
+                .sort((a, b) => b.expires_at - a.expires_at);
+            const manter = new Set(
+                doCliente.slice(0, limite).map(sessao => sessao.token_hash)
+            );
+            this.sessoes = this.sessoes.filter(sessao =>
+                !mesmoId(sessao.customer_id, customer_id) || manter.has(sessao.token_hash)
+            );
+            return { rows: [] };
+        }
+
+        // Desativar funcionário apaga todas as sessões dele.
+        if (consulta.startsWith('DELETE FROM customer_sessions') &&
+            consulta.includes('WHERE customer_id = $1')) {
+            const [customer_id] = params;
+            this.sessoes = this.sessoes.filter(
+                sessao => !mesmoId(sessao.customer_id, customer_id)
+            );
+            return { rows: [] };
+        }
+
+        if (consulta.startsWith('DELETE FROM customer_sessions')) {
+            const [token_hash] = params;
+            this.sessoes = this.sessoes.filter(
+                sessao => sessao.token_hash !== token_hash
+            );
+            return { rows: [] };
+        }
+
+        if (consulta.includes('FROM customer_sessions') &&
+            consulta.includes('INNER JOIN customers')) {
+            const [token_hash] = params;
+            const sessao = this.sessoes.find(item =>
+                item.token_hash === token_hash && item.expires_at > new Date()
+            );
+
+            if (!sessao) {
+                return { rows: [] };
+            }
+
+            const cliente = this.clientes.find(
+                item => mesmoId(item.id, sessao.customer_id)
+            );
+
+            if (!cliente) {
+                return { rows: [] };
+            }
+
+            return {
+                rows: [{
+                    id: cliente.id,
+                    full_name: cliente.full_name,
+                    email: cliente.email,
+                    whatsapp: cliente.whatsapp,
+                    role: cliente.role || 'cliente',
+                    ativo: cliente.ativo !== false
+                }]
+            };
+        }
+
+        // Esqueci minha senha: busca a conta pelo e-mail, sem a senha.
+        if (consulta.startsWith('SELECT id, email, ativo FROM customers')) {
+            const [email] = params;
+            const cliente = this.clientes.find(
+                item => item.email.toLowerCase() === email
+            );
+
+            if (!cliente) {
+                return { rows: [] };
+            }
+
+            return {
+                rows: [{
+                    id: cliente.id,
+                    email: cliente.email,
+                    ativo: cliente.ativo !== false
+                }]
+            };
+        }
+
+        // Invalida os links de redefinição pendentes da conta.
+        if (consulta.startsWith('UPDATE password_reset_tokens')) {
+            const [customer_id] = params;
+            for (const token of this.tokensRedefinicao) {
+                if (mesmoId(token.customer_id, customer_id) &&
+                    !token.used_at) {
+                    token.used_at = new Date();
+                }
+            }
+            return { rows: [] };
+        }
+
+        if (consulta.startsWith('INSERT INTO password_reset_tokens')) {
+            const [customer_id, token_hash, expires_at] = params;
+            this.tokensRedefinicao.push({
+                id: String(this.tokensRedefinicao.length + 1),
+                customer_id,
+                token_hash,
+                expires_at,
+                used_at: null,
+                created_at: new Date()
+            });
+            return { rows: [] };
+        }
+
+        // Redefinir senha: busca o token pelo hash (com FOR UPDATE).
+        if (consulta.includes('FROM password_reset_tokens') &&
+            consulta.includes('token_hash = $1')) {
+            const [token_hash] = params;
+            const token = this.tokensRedefinicao.find(
+                item => item.token_hash === token_hash
+            );
+            return { rows: token ? [{ ...token }] : [] };
+        }
+
+        // Redefinir senha: troca o hash da senha da conta.
+        if (consulta.startsWith('UPDATE customers') &&
+            consulta.includes('password_hash = $2')) {
+            const [id, password_hash] = params;
+            const cliente = this.clientes.find(
+                item => mesmoId(item.id, id)
+            );
+            if (cliente) {
+                cliente.password_hash = password_hash;
+            }
+            return { rows: cliente ? [{ id: cliente.id }] : [] };
+        }
+
+        // Login: busca a conta pelo e-mail, com o hash da senha.
+        if (consulta.includes('password_hash') &&
+            consulta.includes('LOWER(email)')) {
+            const [email] = params;
+            const cliente = this.clientes.find(
+                item => item.email.toLowerCase() === email
+            );
+
+            if (!cliente) {
+                return { rows: [] };
+            }
+
+            return {
+                rows: [{
+                    ...cliente,
+                    role: cliente.role || 'cliente',
+                    ativo: cliente.ativo !== false
+                }]
+            };
+        }
+
+        // ---------- pets ----------
+        if (consulta.startsWith('INSERT INTO pets')) {
+            const [customer_id, nome, especie, raca, sexo,
+                data_nascimento, peso_kg, informacoes_saude,
+                foto_url, avatar_modelo] = params;
+
+            const pet = {
+                id: this.novoId('pets'),
+                customer_id,
+                nome,
+                especie,
+                raca,
+                sexo,
+                data_nascimento,
+                peso_kg,
+                informacoes_saude,
+                foto_url: foto_url ?? null,
+                avatar_modelo: avatar_modelo ?? null,
+                ativo: true,
+                created_at: new Date(),
+                updated_at: new Date()
+            };
+            this.pets.push(pet);
+
+            return { rows: [{ ...pet }] };
+        }
+
+        if (consulta.startsWith('UPDATE pets')) {
+            const [id, customer_id] = params;
+            const pet = this.pets.find(
+                item => mesmoId(item.id, id) && mesmoId(item.customer_id, customer_id)
+            );
+
+            if (!pet) {
+                return { rows: [] };
+            }
+
+            this.aplicarUpdate(pet, consulta, params, 3);
+            return { rows: [{ ...pet }] };
+        }
+
+        // Checagem de posse antes de agendar.
+        if (consulta.startsWith('SELECT id FROM pets')) {
+            const [id, customer_id] = params;
+            const pet = this.pets.find(item =>
+                mesmoId(item.id, id) &&
+                mesmoId(item.customer_id, customer_id) &&
+                item.ativo
+            );
+            return { rows: pet ? [{ id: pet.id }] : [] };
+        }
+
+        // Lista de pets do dono (com tutor).
+        if (consulta.includes('FROM pets') &&
+            consulta.includes('cliente_nome')) {
+            const rows = [...this.pets]
+                .sort((a, b) => a.nome.localeCompare(b.nome))
+                .map(pet => {
+                    const tutor = this.clientes.find(
+                        cliente => mesmoId(cliente.id, pet.customer_id)
+                    );
+                    return {
+                        ...pet,
+                        cliente_id: tutor.id,
+                        cliente_nome: tutor.full_name,
+                        cliente_whatsapp: tutor.whatsapp
+                    };
+                });
+            return { rows };
+        }
+
+        // Lista "meus pets".
+        if (consulta.includes('FROM pets') &&
+            consulta.includes('incluir') === false &&
+            consulta.includes('WHERE customer_id = $1')) {
+            const [customer_id, incluirArquivados] = params;
+            const rows = this.pets
+                .filter(pet => mesmoId(pet.customer_id, customer_id) &&
+                    (incluirArquivados || pet.ativo))
+                .sort((a, b) => a.nome.localeCompare(b.nome))
+                .map(pet => ({ ...pet }));
+            return { rows };
+        }
+
+        // Um pet meu.
+        if (consulta.includes('FROM pets') &&
+            consulta.includes('WHERE id = $1 AND customer_id = $2')) {
+            const [id, customer_id] = params;
+            const pet = this.pets.find(
+                item => mesmoId(item.id, id) && mesmoId(item.customer_id, customer_id)
+            );
+            return { rows: pet ? [{ ...pet }] : [] };
+        }
+
+        // ---------- agendamentos ----------
+        // Disponibilidade pública do dia (só horários ocupados):
+        // por veterinário, quando ele foi escolhido na consulta;
+        // senão, por serviço, como sempre.
+        if (consulta.startsWith('SELECT data_hora FROM appointments')) {
+            const [chave, inicio, fim] = params;
+            const porVeterinario =
+                consulta.includes('WHERE veterinario_id = $1');
+            const rows = this.agendamentos
+                .filter(item =>
+                    (porVeterinario
+                        ? mesmoId(item.veterinario_id, chave)
+                        : item.servico === chave) &&
+                    item.status !== 'cancelado' &&
+                    new Date(item.data_hora) >= new Date(inicio) &&
+                    new Date(item.data_hora) < new Date(fim))
+                .map(item => ({ data_hora: item.data_hora }));
+            return { rows };
+        }
+
+        // Conflito ao agendar: consulta com veterinário conflita
+        // só com o mesmo veterinário; os demais, por
+        // serviço+horário entre agendamentos sem veterinário.
+        if (consulta.startsWith('SELECT id FROM appointments')) {
+            const [chave, data_hora] = params;
+            const porVeterinario =
+                consulta.includes('WHERE veterinario_id = $1');
+            const conflito = this.agendamentos.find(item =>
+                (porVeterinario
+                    ? mesmoId(item.veterinario_id, chave)
+                    : item.servico === chave &&
+                        (item.veterinario_id ?? null) === null) &&
+                new Date(item.data_hora).getTime() ===
+                    new Date(data_hora).getTime() &&
+                item.status !== 'cancelado'
+            );
+            return { rows: conflito ? [{ id: conflito.id }] : [] };
+        }
+
+        if (consulta.startsWith('INSERT INTO appointments')) {
+            const [customer_id, pet_id, servico, data_hora, observacoes,
+                veterinario_id, valor_consulta_centavos,
+                modalidade_consulta] = params;
+
+            // Índices únicos parciais: com veterinário, único por
+            // veterinário+horário; sem, por serviço+horário.
+            const conflito = this.agendamentos.some(item =>
+                new Date(item.data_hora).getTime() ===
+                    new Date(data_hora).getTime() &&
+                item.status !== 'cancelado' &&
+                (veterinario_id != null
+                    ? mesmoId(item.veterinario_id, veterinario_id)
+                    : item.servico === servico &&
+                        (item.veterinario_id ?? null) === null)
+            );
+
+            if (conflito) {
+                throw this.erroDuplicado(
+                    veterinario_id != null
+                        ? 'appointments_veterinario_horario_ativo_unique'
+                        : 'appointments_servico_horario_ativo_unique'
+                );
+            }
+
+            const agendamento = {
+                id: this.novoId('agendamentos'),
+                customer_id,
+                pet_id,
+                servico,
+                data_hora,
+                status: 'aguardando_confirmacao',
+                observacoes,
+                veterinario_id: veterinario_id ?? null,
+                valor_consulta_centavos:
+                    valor_consulta_centavos ?? null,
+                modalidade_consulta: modalidade_consulta ?? null,
+                created_at: new Date(),
+                updated_at: new Date()
+            };
+            this.agendamentos.push(agendamento);
+
+            return { rows: [{ ...agendamento }] };
+        }
+
+        // Agenda da equipe (com pet e tutor).
+        if (consulta.includes('FROM appointments') &&
+            consulta.includes('cliente_nome')) {
+            const [status, inicio, fim] = params;
+            const rows = this.agendamentos
+                .filter(item =>
+                    (!status || item.status === status) &&
+                    (!inicio ||
+                        (new Date(item.data_hora) >= new Date(inicio) &&
+                            new Date(item.data_hora) < new Date(fim))))
+                .sort((a, b) =>
+                    new Date(a.data_hora) - new Date(b.data_hora))
+                .map(item => {
+                    const pet = this.pets.find(p => mesmoId(p.id, item.pet_id));
+                    const tutor = this.clientes.find(
+                        cliente => mesmoId(cliente.id, item.customer_id)
+                    );
+                    const veterinario = this.veterinarios.find(
+                        v => mesmoId(v.id, item.veterinario_id)
+                    );
+                    return {
+                        id: item.id,
+                        servico: item.servico,
+                        data_hora: item.data_hora,
+                        status: item.status,
+                        observacoes: item.observacoes,
+                        veterinario_id: item.veterinario_id ?? null,
+                        veterinario_nome: veterinario
+                            ? veterinario.nome
+                            : null,
+                        valor_consulta_centavos:
+                            item.valor_consulta_centavos ?? null,
+                        modalidade_consulta:
+                            item.modalidade_consulta ?? null,
+                        pet_id: pet.id,
+                        pet_nome: pet.nome,
+                        pet_especie: pet.especie,
+                        pet_raca: pet.raca,
+                        pet_foto_url: pet.foto_url ?? null,
+                        pet_avatar_modelo: pet.avatar_modelo ?? null,
+                        cliente_id: tutor.id,
+                        cliente_nome: tutor.full_name,
+                        cliente_whatsapp: tutor.whatsapp,
+                        cliente_email: tutor.email
+                    };
+                });
+            return { rows };
+        }
+
+        // Meus agendamentos.
+        if (consulta.includes('FROM appointments') &&
+            consulta.includes('pet_nome')) {
+            const [customer_id, status] = params;
+            const rows = this.agendamentos
+                .filter(item => mesmoId(item.customer_id, customer_id) &&
+                    (!status || item.status === status))
+                .sort((a, b) =>
+                    new Date(b.data_hora) - new Date(a.data_hora))
+                .map(item => {
+                    const pet = this.pets.find(p => mesmoId(p.id, item.pet_id));
+                    const veterinario = this.veterinarios.find(
+                        v => mesmoId(v.id, item.veterinario_id)
+                    );
+                    return {
+                        ...item,
+                        veterinario_id: item.veterinario_id ?? null,
+                        veterinario_nome: veterinario
+                            ? veterinario.nome
+                            : null,
+                        valor_consulta_centavos:
+                            item.valor_consulta_centavos ?? null,
+                        modalidade_consulta:
+                            item.modalidade_consulta ?? null,
+                        pet_nome: pet.nome,
+                        pet_especie: pet.especie,
+                        pet_foto_url: pet.foto_url ?? null,
+                        pet_avatar_modelo: pet.avatar_modelo ?? null
+                    };
+                });
+            return { rows };
+        }
+
+        // Um agendamento meu (antes de cancelar).
+        if (consulta.startsWith('SELECT id, data_hora, status')) {
+            const [id, customer_id] = params;
+            const item = this.agendamentos.find(
+                agendamento => mesmoId(agendamento.id, id) &&
+                    mesmoId(agendamento.customer_id, customer_id)
+            );
+            return { rows: item ? [{ ...item }] : [] };
+        }
+
+        // Status atual (antes de a equipe mudar).
+        if (consulta.startsWith('SELECT id, status FROM appointments')) {
+            const [id] = params;
+            const item = this.agendamentos.find(
+                agendamento => mesmoId(agendamento.id, id)
+            );
+            return { rows: item ? [{ ...item }] : [] };
+        }
+
+        if (consulta.startsWith('UPDATE appointments')) {
+            // Cancelamento pelo cliente.
+            if (consulta.includes("status = 'cancelado'")) {
+                const [id, customer_id] = params;
+                const item = this.agendamentos.find(agendamento =>
+                    mesmoId(agendamento.id, id) &&
+                    mesmoId(agendamento.customer_id, customer_id) &&
+                    ['aguardando_confirmacao', 'confirmado']
+                        .includes(agendamento.status)
+                );
+
+                if (!item) {
+                    return { rows: [] };
+                }
+
+                item.status = 'cancelado';
+                item.updated_at = new Date();
+                return { rows: [{ ...item }] };
+            }
+
+            // Mudança de status pela equipe.
+            const [id, novoStatus, statusAtual] = params;
+            const item = this.agendamentos.find(agendamento =>
+                mesmoId(agendamento.id, id) &&
+                agendamento.status === statusAtual
+            );
+
+            if (!item) {
+                return { rows: [] };
+            }
+
+            item.status = novoStatus;
+            item.updated_at = new Date();
+            return { rows: [{ ...item }] };
+        }
+
+        // ---------- produtos ----------
+        if (consulta.startsWith('INSERT INTO products')) {
+            const [nome, marca, categoria, para, tamanho_volume, descricao,
+                preco_centavos, imagem_url, disponivel, estoque, publicado] =
+                params;
+
+            const produto = {
+                id: this.novoId('produtos'),
+                nome,
+                marca,
+                categoria,
+                para,
+                tamanho_volume,
+                descricao,
+                preco_centavos,
+                imagem_url,
+                disponivel,
+                estoque,
+                publicado,
+                created_at: new Date(),
+                updated_at: new Date()
+            };
+            this.produtos.push(produto);
+
+            return { rows: [{ ...produto }] };
+        }
+
+        // Edição de produto (a baixa/devolução de estoque tem regra
+        // própria, mais abaixo).
+        if (consulta.startsWith('UPDATE products') &&
+            !consulta.includes('estoque = estoque')) {
+            const [id] = params;
+            const produto = this.produtos.find(item => mesmoId(item.id, id));
+
+            if (!produto) {
+                return { rows: [] };
+            }
+
+            this.aplicarUpdate(produto, consulta, params, 2);
+            return { rows: [{ ...produto }] };
+        }
+
+        if (consulta.includes('aguardando_preco')) {
+            return {
+                rows: [{
+                    publicados: this.produtos
+                        .filter(produto => produto.publicado).length,
+                    indisponiveis: this.produtos.filter(produto =>
+                        produto.publicado &&
+                        (!produto.disponivel || produto.estoque === 0)
+                    ).length,
+                    aguardando_preco: this.produtos
+                        .filter(produto => produto.preco_centavos === null)
+                        .length
+                }]
+            };
+        }
+
+        if (consulta.includes('FROM products') &&
+            consulta.includes('WHERE id = $1')) {
+            const [id] = params;
+            const produto = this.produtos.find(item => mesmoId(item.id, id));
+            return { rows: produto ? [{ ...produto }] : [] };
+        }
+
+        if (consulta.includes('FROM products') &&
+            consulta.includes('publicado = TRUE')) {
+            const rows = this.produtos
+                .filter(produto => produto.publicado &&
+                    produto.preco_centavos !== null)
+                .sort((a, b) => a.nome.localeCompare(b.nome))
+                .map(produto => ({ ...produto }));
+            return { rows };
+        }
+
+        if (consulta.includes('FROM products') &&
+            consulta.includes('ORDER BY created_at DESC')) {
+            const rows = [...this.produtos]
+                .sort((a, b) => b.created_at - a.created_at)
+                .map(produto => ({ ...produto }));
+            return { rows };
+        }
+
+
+        // ---------- pedidos ----------
+        if (consulta.startsWith('INSERT INTO orders')) {
+            const [customer_id, recebimento, pagamento, subtotal_centavos,
+                frete_centavos, total_centavos, endereco_cep, endereco_rua,
+                endereco_numero, endereco_complemento, endereco_bairro,
+                endereco_cidade, observacoes, distancia_entrega_km] =
+                params;
+
+            const pedido = {
+                id: this.novoId('pedidos'),
+                customer_id,
+                status: 'aguardando_confirmacao',
+                recebimento,
+                pagamento,
+                subtotal_centavos,
+                frete_centavos,
+                // Como o pg de verdade: NUMERIC volta como string.
+                distancia_entrega_km: distancia_entrega_km === null ||
+                    distancia_entrega_km === undefined
+                    ? null
+                    : Number(distancia_entrega_km).toFixed(2),
+                total_centavos,
+                endereco_cep,
+                endereco_rua,
+                endereco_numero,
+                endereco_complemento,
+                endereco_bairro,
+                endereco_cidade,
+                observacoes,
+                estoque_baixado: false,
+                created_at: new Date(),
+                updated_at: new Date()
+            };
+            this.pedidos.push(pedido);
+
+            return { rows: [{ ...pedido }] };
+        }
+
+        if (consulta.startsWith('INSERT INTO order_items')) {
+            const [order_id, product_id, nome, marca, tamanho_volume,
+                preco_unitario_centavos, quantidade] = params;
+
+            const item = {
+                id: this.novoId('itensPedido'),
+                order_id,
+                product_id,
+                nome,
+                marca,
+                tamanho_volume,
+                preco_unitario_centavos,
+                quantidade
+            };
+            this.itensPedido.push(item);
+
+            return { rows: [{ ...item }] };
+        }
+
+        if (consulta.includes('FROM order_items') &&
+            consulta.includes('ANY')) {
+            const [ids] = params;
+            const rows = this.itensPedido
+                .filter(item => ids.some(id => mesmoId(id, item.order_id)))
+                .sort((a, b) => a.id - b.id)
+                .map(item => ({ ...item }));
+            return { rows };
+        }
+
+        if (consulta.includes('FROM order_items') &&
+            consulta.includes('WHERE order_id = $1')) {
+            const [order_id] = params;
+            const rows = this.itensPedido
+                .filter(item => mesmoId(item.order_id, order_id))
+                .sort((a, b) =>
+                    (a.product_id ?? Infinity) - (b.product_id ?? Infinity) ||
+                    a.id - b.id)
+                .map(item => ({ ...item }));
+            return { rows };
+        }
+
+        // Lista de pedidos da equipe (com o cliente).
+        if (consulta.includes('FROM orders') &&
+            consulta.includes('cliente_nome')) {
+            const [status] = params;
+            const rows = this.pedidos
+                .filter(pedido => !status || mesmoId(pedido.status, status))
+                .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+                .map(pedido => {
+                    const cliente = this.clientes.find(
+                        item => mesmoId(item.id, pedido.customer_id)
+                    );
+                    return {
+                        ...pedido,
+                        cliente_id: cliente.id,
+                        cliente_nome: cliente.full_name,
+                        cliente_whatsapp: cliente.whatsapp,
+                        cliente_email: cliente.email
+                    };
+                });
+            return { rows };
+        }
+
+        // Um pedido travado para mudar o status (equipe).
+        if (consulta.includes('FROM orders') &&
+            consulta.includes('FOR UPDATE')) {
+            const [id] = params;
+            const pedido = this.pedidos.find(item => mesmoId(item.id, id));
+            return { rows: pedido ? [{ ...pedido }] : [] };
+        }
+
+        // Meus pedidos.
+        if (consulta.includes('FROM orders') &&
+            consulta.includes('WHERE customer_id = $1')) {
+            const [customer_id] = params;
+            const rows = this.pedidos
+                .filter(pedido => mesmoId(pedido.customer_id, customer_id))
+                .sort((a, b) => b.created_at - a.created_at || b.id - a.id)
+                .map(pedido => ({ ...pedido }));
+            return { rows };
+        }
+
+        // Um pedido meu.
+        if (consulta.includes('FROM orders') &&
+            consulta.includes('WHERE id = $1 AND customer_id = $2')) {
+            const [id, customer_id] = params;
+            const pedido = this.pedidos.find(item =>
+                mesmoId(item.id, id) && mesmoId(item.customer_id, customer_id)
+            );
+            return { rows: pedido ? [{ ...pedido }] : [] };
+        }
+
+        if (consulta.startsWith('UPDATE orders')) {
+            // Cancelamento pelo cliente.
+            if (consulta.includes("status = 'cancelado'")) {
+                const [id, customer_id] = params;
+                const pedido = this.pedidos.find(item =>
+                    mesmoId(item.id, id) &&
+                    mesmoId(item.customer_id, customer_id) &&
+                    item.status === 'aguardando_confirmacao'
+                );
+
+                if (!pedido) {
+                    return { rows: [] };
+                }
+
+                pedido.status = 'cancelado';
+                pedido.updated_at = new Date();
+                return { rows: [{ ...pedido }] };
+            }
+
+            // Mudança de status pela equipe, com a flag de estoque.
+            const [id, novoStatus, estoqueBaixado, statusAtual] = params;
+            const pedido = this.pedidos.find(item =>
+                mesmoId(item.id, id) && item.status === statusAtual
+            );
+
+            if (!pedido) {
+                return { rows: [] };
+            }
+
+            pedido.status = novoStatus;
+            pedido.estoque_baixado = estoqueBaixado;
+            pedido.updated_at = new Date();
+            return { rows: [{ ...pedido }] };
+        }
+
+        // Produtos de um pedido (preço/disponibilidade/estoque do banco).
+        if (consulta.includes('FROM products') &&
+            consulta.includes('ANY')) {
+            const [ids] = params;
+            const rows = this.produtos
+                .filter(produto => ids.some(id => mesmoId(id, produto.id)))
+                .map(produto => ({ ...produto }));
+            return { rows };
+        }
+
+        // Produto travado para baixar o estoque.
+        if (consulta.includes('FROM products') &&
+            consulta.includes('FOR UPDATE')) {
+            const [id] = params;
+            const produto = this.produtos.find(item => mesmoId(item.id, id));
+            return { rows: produto ? [{ ...produto }] : [] };
+        }
+
+        // Baixa e devolução de estoque.
+        if (consulta.startsWith('UPDATE products') &&
+            consulta.includes('estoque = estoque -')) {
+            const [id, quantidade] = params;
+            const produto = this.produtos.find(item =>
+                mesmoId(item.id, id) && item.estoque >= quantidade
+            );
+
+            if (!produto) {
+                return { rows: [] };
+            }
+
+            produto.estoque -= quantidade;
+            produto.updated_at = new Date();
+            return { rows: [{ ...produto }] };
+        }
+
+        if (consulta.startsWith('UPDATE products') &&
+            consulta.includes('estoque = estoque +')) {
+            const [id, quantidade] = params;
+            const produto = this.produtos.find(item => mesmoId(item.id, id));
+
+            if (!produto) {
+                return { rows: [] };
+            }
+
+            produto.estoque += quantidade;
+            produto.updated_at = new Date();
+            return { rows: [{ ...produto }] };
+        }
+
+        // ---------- entregas e configurações da loja ----------
+        if (consulta.includes('FROM delivery_zones') &&
+            consulta.includes('LIKE')) {
+            const [cep] = params;
+            const area = this.areasEntrega
+                .filter(item => item.ativo && cep.startsWith(item.prefixo_cep))
+                .sort((a, b) =>
+                    b.prefixo_cep.length - a.prefixo_cep.length ||
+                    a.id - b.id)[0];
+            return { rows: area ? [{ ...area }] : [] };
+        }
+
+        if (consulta.startsWith('INSERT INTO delivery_zones')) {
+            const [nome, prefixo_cep, frete_centavos, prazo_min, ativo] =
+                params;
+
+            if (ativo && this.areasEntrega.some(area =>
+                area.ativo && area.prefixo_cep === prefixo_cep
+            )) {
+                throw this.erroDuplicado(
+                    'delivery_zones_prefixo_ativo_unique'
+                );
+            }
+
+            const area = {
+                id: this.novoId('areasEntrega'),
+                nome,
+                prefixo_cep,
+                frete_centavos,
+                prazo_min,
+                ativo,
+                created_at: new Date(),
+                updated_at: new Date()
+            };
+            this.areasEntrega.push(area);
+
+            return { rows: [{ ...area }] };
+        }
+
+        if (consulta.startsWith('UPDATE delivery_zones')) {
+            const [id] = params;
+            const area = this.areasEntrega.find(item => mesmoId(item.id, id));
+
+            if (!area) {
+                return { rows: [] };
+            }
+
+            const copia = { ...area };
+            this.aplicarUpdate(copia, consulta, params, 2);
+
+            if (copia.ativo && this.areasEntrega.some(outra =>
+                !mesmoId(outra.id, id) &&
+                outra.ativo &&
+                outra.prefixo_cep === copia.prefixo_cep
+            )) {
+                throw this.erroDuplicado(
+                    'delivery_zones_prefixo_ativo_unique'
+                );
+            }
+
+            Object.assign(area, copia);
+            return { rows: [{ ...area }] };
+        }
+
+        if (consulta.startsWith('DELETE FROM delivery_zones')) {
+            const [id] = params;
+            const indice = this.areasEntrega.findIndex(
+                area => mesmoId(area.id, id)
+            );
+
+            if (indice === -1) {
+                return { rows: [] };
+            }
+
+            this.areasEntrega.splice(indice, 1);
+            return { rows: [{ id }] };
+        }
+
+        if (consulta.includes('FROM delivery_zones')) {
+            const rows = [...this.areasEntrega]
+                .sort((a, b) =>
+                    b.prefixo_cep.length - a.prefixo_cep.length ||
+                    a.nome.localeCompare(b.nome))
+                .map(area => ({ ...area }));
+            return { rows };
+        }
+
+        if (consulta.includes('FROM store_settings')) {
+            if (this.semColunasFrete &&
+                consulta.includes('frete_base_centavos')) {
+                const erro = new Error(
+                    'column "frete_base_centavos" does not exist'
+                );
+                erro.code = '42703';
+                throw erro;
+            }
+
+            return {
+                rows: this.configuracaoLoja
+                    ? [{ ...this.configuracaoLoja }]
+                    : []
+            };
+        }
+
+        if (consulta.startsWith('INSERT INTO store_settings')) {
+            const [retirada_ativa, retirada_orientacao, whatsapp_loja,
+                frete_base_centavos, frete_por_km_centavos,
+                loja_latitude, loja_longitude] = params;
+            this.configuracaoLoja = {
+                retirada_ativa,
+                retirada_orientacao,
+                whatsapp_loja,
+                frete_base_centavos,
+                frete_por_km_centavos,
+                loja_latitude,
+                loja_longitude
+            };
+            return { rows: [] };
+        }
+
+        // Cliente do pedido (depois de mudar o status).
+        if (consulta.startsWith('SELECT id, full_name, whatsapp, email')) {
+            const [id] = params;
+            const cliente = this.clientes.find(item => mesmoId(item.id, id));
+            return {
+                rows: cliente
+                    ? [{
+                        id: cliente.id,
+                        full_name: cliente.full_name,
+                        whatsapp: cliente.whatsapp,
+                        email: cliente.email
+                    }]
+                    : []
+            };
+        }
+
+        // ---------- veterinários ----------
+        // A consulta real seleciona só os campos do contrato; o falso
+        // projeta os mesmos, sem created_at/updated_at. Ids voltam
+        // como string, como no pg de verdade.
+        if (consulta.includes('FROM veterinarians') ||
+            consulta.startsWith('INSERT INTO veterinarians') ||
+            consulta.startsWith('UPDATE veterinarians')) {
+            // horarios é JSONB: a rota grava texto JSON e o pg
+            // devolve objeto; o falso faz o mesmo.
+            const grade = valor => {
+                if (!valor) return {};
+                return typeof valor === 'string'
+                    ? JSON.parse(valor)
+                    : valor;
+            };
+            const projetar = veterinario => ({
+                id: veterinario.id,
+                nome: veterinario.nome,
+                especialidade: veterinario.especialidade,
+                valor_consulta_centavos:
+                    veterinario.valor_consulta_centavos,
+                ativo: veterinario.ativo !== false,
+                ordem: veterinario.ordem ?? 0,
+                modalidade: veterinario.modalidade ?? 'presencial',
+                horarios: grade(veterinario.horarios)
+            });
+            const ordenados = lista => [...lista]
+                .sort((a, b) =>
+                    (a.ordem ?? 0) - (b.ordem ?? 0) ||
+                    a.nome.localeCompare(b.nome))
+                .map(projetar);
+
+            if (consulta.startsWith('INSERT INTO veterinarians')) {
+                const [nome, especialidade, valor_consulta_centavos,
+                    ativo, ordem, modalidade, horarios] = params;
+
+                const veterinario = {
+                    id: this.novoId('veterinarios'),
+                    nome,
+                    especialidade,
+                    valor_consulta_centavos,
+                    ativo,
+                    ordem,
+                    modalidade: modalidade ?? 'presencial',
+                    horarios: grade(horarios),
+                    created_at: new Date(),
+                    updated_at: new Date()
+                };
+                this.veterinarios.push(veterinario);
+
+                return { rows: [projetar(veterinario)] };
+            }
+
+            // Editar e desativar (DELETE vira ativo = FALSE).
+            if (consulta.startsWith('UPDATE veterinarians')) {
+                const [id] = params;
+                const veterinario = this.veterinarios.find(
+                    item => mesmoId(item.id, id)
+                );
+
+                if (!veterinario) {
+                    return { rows: [] };
+                }
+
+                this.aplicarUpdate(veterinario, consulta, params, 2);
+                return { rows: [projetar(veterinario)] };
+            }
+
+            // Um veterinário pelo id (escolha na consulta).
+            if (consulta.includes('WHERE id = $1')) {
+                const [id] = params;
+                const veterinario = this.veterinarios.find(
+                    item => mesmoId(item.id, id)
+                );
+                return {
+                    rows: veterinario ? [projetar(veterinario)] : []
+                };
+            }
+
+            // Existe veterinário ativo? (consulta sem escolha)
+            if (consulta.includes('LIMIT 1')) {
+                const ativo = this.veterinarios.find(
+                    item => item.ativo !== false
+                );
+                return { rows: ativo ? [{ id: ativo.id }] : [] };
+            }
+
+            // Agendamento: serviço ativo pelo nome exato.
+            if (consulta.includes('WHERE nome = $1')) {
+                const [nomeBuscado] = params;
+                return {
+                    rows: this.servicos
+                        .filter(servico =>
+                            servico.nome === nomeBuscado &&
+                            servico.ativo !== false)
+                        .map(servico => ({ nome: servico.nome }))
+                };
+            }
+
+            // Vitrine pública: só ativos.
+            if (consulta.includes('WHERE ativo = TRUE')) {
+                return {
+                    rows: ordenados(
+                        this.veterinarios.filter(
+                            item => item.ativo !== false
+                        )
+                    )
+                };
+            }
+
+            // Equipe: todos, na mesma ordem.
+            return { rows: ordenados(this.veterinarios) };
+        }
+
+        // ---------- serviços com preços por porte ----------
+        // A consulta real seleciona só os campos do contrato; o falso
+        // projeta os mesmos, sem created_at/updated_at.
+        if (consulta.includes('FROM services') ||
+            consulta.startsWith('INSERT INTO services') ||
+            consulta.startsWith('UPDATE services')) {
+            const projetar = servico => ({
+                id: servico.id,
+                nome: servico.nome,
+                descricao: servico.descricao ?? null,
+                especie: servico.especie ?? 'caes_e_gatos',
+                cobrado_por: servico.cobrado_por ?? 'atendimento',
+                preco_pequeno_centavos:
+                    servico.preco_pequeno_centavos ?? null,
+                preco_medio_centavos:
+                    servico.preco_medio_centavos ?? null,
+                preco_grande_centavos:
+                    servico.preco_grande_centavos ?? null,
+                preco_fixo_centavos: servico.preco_fixo_centavos ?? null,
+                a_partir_de: servico.a_partir_de === true,
+                duracao_min: servico.duracao_min ?? null,
+                ativo: servico.ativo !== false,
+                ordem: servico.ordem ?? 0,
+                imagem_url: servico.imagem_url ?? null
+            });
+            const ordenados = lista => [...lista]
+                .sort((a, b) =>
+                    ((a.ordem ?? 0) === 0) - ((b.ordem ?? 0) === 0) ||
+                    (a.ordem ?? 0) - (b.ordem ?? 0) || a.id - b.id)
+                .map(projetar);
+
+            if (consulta.startsWith('INSERT INTO services')) {
+                const [nome, descricao, especie, cobrado_por,
+                    preco_pequeno_centavos, preco_medio_centavos,
+                    preco_grande_centavos, preco_fixo_centavos,
+                    a_partir_de, duracao_min, ativo, ordem,
+                    imagem_url] = params;
+
+                if (this.servicos.some(item => item.nome === nome)) {
+                    throw this.erroDuplicado('services_nome_unique');
+                }
+
+                const servico = {
+                    id: this.novoId('servicos'),
+                    nome,
+                    descricao,
+                    especie,
+                    cobrado_por,
+                    preco_pequeno_centavos,
+                    preco_medio_centavos,
+                    preco_grande_centavos,
+                    preco_fixo_centavos,
+                    a_partir_de,
+                    duracao_min,
+                    ativo,
+                    ordem: ordem ?? (this.servicos.reduce(
+                        (maior, item) => Math.max(maior, item.ordem ?? 0),
+                        0) + 1),
+                    imagem_url: imagem_url ?? null,
+                    created_at: new Date(),
+                    updated_at: new Date()
+                };
+                this.servicos.push(servico);
+
+                return { rows: [projetar(servico)] };
+            }
+
+            if (consulta.startsWith('UPDATE services')) {
+                const [id] = params;
+                const servico = this.servicos.find(item => mesmoId(item.id, id));
+
+                if (!servico) {
+                    return { rows: [] };
+                }
+
+                const copia = { ...servico };
+                this.aplicarUpdate(copia, consulta, params, 2);
+
+                if (this.servicos.some(outro =>
+                    !mesmoId(outro.id, id) && outro.nome === copia.nome
+                )) {
+                    throw this.erroDuplicado('services_nome_unique');
+                }
+
+                Object.assign(servico, copia);
+                return { rows: [projetar(servico)] };
+            }
+
+            // Agendamento: serviço ativo pelo nome exato.
+            if (consulta.includes('WHERE nome = $1')) {
+                const [nomeBuscado] = params;
+                return {
+                    rows: this.servicos
+                        .filter(servico =>
+                            servico.nome === nomeBuscado &&
+                            servico.ativo !== false)
+                        .map(servico => ({ nome: servico.nome }))
+                };
+            }
+
+            // Vitrine pública: só ativos.
+            if (consulta.includes('WHERE ativo = TRUE')) {
+                return {
+                    rows: ordenados(
+                        this.servicos.filter(
+                            servico => servico.ativo !== false
+                        )
+                    )
+                };
+            }
+
+            // Equipe: todos, na mesma ordem.
+            return { rows: ordenados(this.servicos) };
+        }
+
+        // ---------- administração ----------
+        if (consulta.includes("WHERE role = 'funcionario'") &&
+            consulta.startsWith('SELECT')) {
+            const rows = this.clientes
+                .filter(cliente => cliente.role === 'funcionario')
+                .sort((a, b) => a.full_name.localeCompare(b.full_name))
+                .map(cliente => ({
+                    id: cliente.id,
+                    full_name: cliente.full_name,
+                    email: cliente.email,
+                    whatsapp: cliente.whatsapp,
+                    role: cliente.role,
+                    ativo: cliente.ativo !== false,
+                    created_at: cliente.created_at || new Date()
+                }));
+            return { rows };
+        }
+
+        if (consulta.startsWith('SELECT id, role FROM customers')) {
+            const [id] = params;
+            const cliente = this.clientes.find(item => mesmoId(item.id, id));
+            return {
+                rows: cliente
+                    ? [{ id: cliente.id, role: cliente.role || 'cliente' }]
+                    : []
+            };
+        }
+
+        if (consulta.startsWith('UPDATE customers')) {
+            const [id, ativo] = params;
+            const cliente = this.clientes.find(item =>
+                mesmoId(item.id, id) && item.role === 'funcionario'
+            );
+
+            if (!cliente) {
+                return { rows: [] };
+            }
+
+            cliente.ativo = ativo;
+
+            return {
+                rows: [{
+                    id: cliente.id,
+                    full_name: cliente.full_name,
+                    email: cliente.email,
+                    whatsapp: cliente.whatsapp,
+                    role: cliente.role,
+                    ativo: cliente.ativo,
+                    created_at: cliente.created_at || new Date()
+                }]
+            };
+        }
+
+        if (consulta.includes('total_pets')) {
+            const rows = this.clientes
+                .filter(cliente => (cliente.role || 'cliente') === 'cliente')
+                .sort((a, b) => a.full_name.localeCompare(b.full_name))
+                .map(cliente => ({
+                    id: cliente.id,
+                    full_name: cliente.full_name,
+                    email: cliente.email,
+                    whatsapp: cliente.whatsapp,
+                    cpf_ultimos_digitos:
+                        cliente.cpf_ultimos_digitos || null,
+                    ativo: cliente.ativo !== false,
+                    created_at: cliente.created_at || new Date(),
+                    total_pets: this.pets.filter(pet =>
+                        mesmoId(pet.customer_id, cliente.id) && pet.ativo
+                    ).length
+                }));
+            return { rows };
+        }
+
+        // ---------- resumo do dono ----------
+        if (consulta.includes('FROM orders') &&
+            consulta.includes('GROUP BY status')) {
+            const contagem = {};
+
+            for (const pedido of this.pedidos) {
+                contagem[pedido.status] =
+                    (contagem[pedido.status] || 0) + 1;
+            }
+
+            return {
+                rows: Object.entries(contagem).map(([status, total]) => ({
+                    status,
+                    total
+                }))
+            };
+        }
+
+        if (consulta.includes('GROUP BY status')) {
+            const contagem = {};
+
+            for (const item of this.agendamentos) {
+                contagem[item.status] = (contagem[item.status] || 0) + 1;
+            }
+
+            return {
+                rows: Object.entries(contagem).map(([status, total]) => ({
+                    status,
+                    total
+                }))
+            };
+        }
+
+        if (consulta.includes('FROM appointments') &&
+            consulta.includes("status <> 'cancelado'") &&
+            consulta.includes('COUNT')) {
+            const [inicio, fim] = params;
+            const total = this.agendamentos.filter(item =>
+                new Date(item.data_hora) >= new Date(inicio) &&
+                new Date(item.data_hora) < new Date(fim) &&
+                item.status !== 'cancelado'
+            ).length;
+            return { rows: [{ total }] };
+        }
+
+        if (consulta.includes("role = 'cliente'") &&
+            consulta.includes('COUNT')) {
+            const total = this.clientes.filter(cliente =>
+                (cliente.role || 'cliente') === 'cliente' &&
+                cliente.ativo !== false
+            ).length;
+            return { rows: [{ total }] };
+        }
+
+        if (consulta.includes('FROM pets') && consulta.includes('COUNT')) {
+            const total = this.pets.filter(pet => pet.ativo).length;
+            return { rows: [{ total }] };
+        }
+
+        throw new Error(`Consulta não prevista no banco falso: ${consulta}`);
+    }
+}
+
+module.exports = {
+    PoolFake
+};

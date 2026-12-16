@@ -1,0 +1,2589 @@
+// ==========================================================
+// DENGO DE PATA — CENTRAL DO LOJISTA (DONO E FUNCIONÁRIO)
+//
+// Mesmo desenho para os dois papéis, conforme o protótipo
+// aprovado pela Ellen, com a identidade visual do index.
+// A página informa o papel esperado em <body data-area="...">
+// e o menu mostra só o que esse papel pode usar. Seções sem
+// backend ainda (planos do Clube e configurações) são
+// apenas visuais, com
+// estado vazio honesto: nenhum dado fictício é exibido.
+//
+// IMPORTANTE: esconder tela não é segurança. Quem protege
+// de verdade é o backend, validando o papel em cada rota.
+// Aqui só evitamos mostrar uma área para o papel errado.
+//
+// Contratos esperados da fase 2 do backend:
+//   GET    /api/auth/me
+//   POST   /api/auth/logout
+//   GET    /api/admin/agendamentos?status=&data=
+//   PATCH  /api/admin/agendamentos/:id/status
+//   GET    /api/produtos
+//   POST   /api/produtos            (funcionário sem preço)
+//   PATCH  /api/produtos/:id        (preço/publicado: dono)
+//   Produto: { id, nome, marca, categoria, para,
+//     tamanho_volume, descricao, preco_centavos, imagem_url,
+//     disponivel, estoque, publicado }
+//   GET    /api/admin/funcionarios  (dono)
+//   POST   /api/admin/funcionarios  (dono)
+//   PATCH  /api/admin/funcionarios/:id { ativo } (dono)
+//   GET    /api/admin/resumo        (dono)
+//   GET    /api/admin/pedidos?status=
+//   PATCH  /api/admin/pedidos/:id/status { status }
+//   POST   /api/entregas/cotar      { cep }
+//     -> { atende, frete_centavos, prazo_min, distancia_km,
+//          frete: { base_centavos, por_km_centavos,
+//                   distancia_km, valor_distancia_centavos },
+//          origem } ou { atende: false, mensagem }
+//   GET    /api/admin/entregas/config (equipe)
+//     -> { retirada, whatsapp_loja, frete: { base_centavos,
+//          por_km_centavos, loja_latitude, loja_longitude } }
+//   PATCH  /api/admin/entregas/config (só dono, parcial)
+//     { ativa, orientacao, whatsapp_loja,
+//       frete_base_centavos, frete_por_km_centavos,
+//       loja_latitude, loja_longitude }
+//   Frete por quilômetro: base + por km de rota a partir
+//   do Shopping Barra, atendimento somente em Salvador.
+//   GET    /api/admin/servicos      (dono + funcionário)
+//   POST   /api/admin/servicos      (só dono; funcionário 403)
+//   PATCH  /api/admin/servicos/:id  (só dono; funcionário 403)
+//   Serviço: { id, nome, descricao, preco_pequeno_centavos,
+//     preco_medio_centavos, preco_grande_centavos,
+//     preco_fixo_centavos, a_partir_de, cobrado_por
+//     ('atendimento'|'diaria'|'sessao'), especie
+//     ('caes'|'gatos'|'caes_e_gatos'), duracao_min, ativo,
+//     ordem, imagem_url }  (preço de porte null = não atende
+//     o porte; imagem_url null, URL https ou data URL
+//     jpeg/png/webp de até ~400 mil caracteres)
+//   GET    /api/admin/veterinarios  (dono + funcionário)
+//   POST   /api/admin/veterinarios  (só dono; funcionário 403)
+//   PATCH  /api/admin/veterinarios/:id (só dono; funcionário 403)
+//   DELETE /api/admin/veterinarios/:id (só dono; desativa)
+//   Veterinário: { id, nome, especialidade,
+//     valor_consulta_centavos, ativo, ordem,
+//     modalidade ('presencial'|'teleconsulta'|'ambos'),
+//     horarios ({ '1': [8, 9], ... } 1=segunda..6=sábado,
+//     inícios 8–17; {} = padrão seg–sáb 08h–17h) }
+//   Agendamento pode trazer veterinario_id, veterinario_nome,
+//   valor_consulta_centavos e modalidade_consulta
+//   ('presencial'|'teleconsulta').
+// ==========================================================
+
+(function () {
+    'use strict';
+
+    // Endereço da API, no mesmo padrão do restante do site.
+    // Mesma origem em produção (proxy /api do vercel.json)
+    // para o cookie de sessão não ser de terceiros; no
+    // GitHub Pages, sem proxy, vai direto ao Render.
+    const API_BASE_URL = '';
+
+    const areaEsperada = document.body.dataset.area; // 'dono' ou 'funcionario'
+    let usuario = null;
+    let produtosCache = [];
+    let clientesCache = [];
+    let produtosCarregados = false;
+
+    const elementoMensagem = document.getElementById('mensagem');
+
+    // ---------- Utilidades ----------
+
+    function mostrarMensagem(texto, tipo) {
+        elementoMensagem.textContent = texto;
+        elementoMensagem.className = 'mensagem' + (tipo ? ' ' + tipo : '');
+        elementoMensagem.hidden = !texto;
+    }
+
+    // Chama a API sempre com o cookie de sessão e devolve o JSON.
+    // Em erro, lança Error com a mensagem vinda da API, se houver.
+    async function chamarApi(caminho, opcoes) {
+        const resposta = await fetch(API_BASE_URL + caminho, {
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            ...opcoes
+        });
+
+        let resultado = null;
+        try {
+            resultado = await resposta.json();
+        } catch (erro) {
+            resultado = null;
+        }
+
+        if (!resposta.ok) {
+            const mensagem =
+                (resultado && resultado.mensagem) ||
+                'Não foi possível concluir a operação. Tente novamente.';
+            const falha = new Error(mensagem);
+            falha.status = resposta.status;
+            throw falha;
+        }
+
+        return resultado || {};
+    }
+
+    // Cria elemento já com texto seguro (sem innerHTML com dado da API).
+
+    // Nome de pessoa para exibição: primeira letra maiúscula em
+    // cada parte ("ellen dantas" -> "Ellen Dantas"), preposições
+    // minúsculas no meio. Só exibição; o dado guardado não muda.
+    function nomeExibicao(nome) {
+        const minusculas = ['de', 'da', 'do', 'das', 'dos', 'e'];
+        return String(nome || '').trim().split(/\s+/).filter(Boolean)
+            .map((parte, indice) => {
+                const baixa = parte.toLocaleLowerCase('pt-BR');
+                if (indice > 0 && minusculas.includes(baixa)) return baixa;
+                return baixa.charAt(0).toLocaleUpperCase('pt-BR') +
+                    baixa.slice(1);
+            }).join(' ');
+    }
+
+    function criarElemento(tag, classe, texto) {
+        const elemento = document.createElement(tag);
+        if (classe) elemento.className = classe;
+        if (texto !== undefined && texto !== null) elemento.textContent = texto;
+        return elemento;
+    }
+
+    function estadoVazio(container, texto) {
+        container.replaceChildren(criarElemento('p', 'estado', texto));
+    }
+
+    const ROTULOS_STATUS = {
+        aguardando_confirmacao: 'Aguardando confirmação',
+        confirmado: 'Confirmado',
+        concluido: 'Concluído',
+        cancelado: 'Cancelado'
+    };
+
+    function formatarDataHora(valor) {
+        const data = new Date(valor);
+        if (Number.isNaN(data.getTime())) return String(valor || '');
+        return data.toLocaleString('pt-BR', {
+            weekday: 'short', day: '2-digit', month: '2-digit',
+            year: 'numeric', hour: '2-digit', minute: '2-digit'
+        });
+    }
+
+    function formatarPreco(centavos) {
+        if (centavos === null || centavos === undefined) return 'Aguardando preço do proprietário';
+        return (centavos / 100).toLocaleString('pt-BR', {
+            style: 'currency', currency: 'BRL'
+        });
+    }
+
+    // Só aceita imagem http(s) ou caminho relativo simples do próprio site.
+    function imagemSegura(url) {
+        if (!url || typeof url !== 'string') return null;
+        if (/^(img\/|\.\.\/img\/|\/)/.test(url)) return url;
+        try {
+            const analisada = new URL(url);
+            return (analisada.protocol === 'https:' || analisada.protocol === 'http:')
+                ? url
+                : null;
+        } catch (erro) {
+            return null;
+        }
+    }
+
+    function atualizarSaudacao(nome) {
+        const elemento = document.getElementById('saudacao');
+        if (!elemento) return;
+        const hora = new Date().getHours();
+        const periodo = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');
+        const primeiroNome = nome ? String(nome).trim().split(/\s+/)[0] : '';
+        elemento.textContent = periodo + ', ' + (primeiroNome || 'equipe Dengo') + '!';
+    }
+
+    // Rótulos de perfil exibidos na Central (selo bem visível).
+    const ROTULOS_PERFIL = {
+        dono: 'Proprietário',
+        funcionario: 'Funcionário',
+        cliente: 'Cliente'
+    };
+
+    // ---------- Acesso ----------
+
+    function paginaDaArea(papel) {
+        if (papel === 'dono') return '../dono/dono.html';
+        if (papel === 'funcionario') return '../funcionario/funcionario.html';
+        return '../clube-dengo/clube-dengo.html';
+    }
+
+    async function verificarAcesso() {
+        let resultado;
+        try {
+            resultado = await chamarApi('/api/auth/me', { method: 'GET' });
+        } catch (erro) {
+            if (erro.status === 401) {
+                // Volta para a página inicial avisando o motivo,
+                // em vez de simplesmente 'cair' nela sem sessão.
+                window.location.href =
+                    '../index.html?sessao=nao-reconhecida';
+                return false;
+            }
+            mostrarMensagem(
+                'Não foi possível verificar sua conta agora. ' +
+                'Se o backend da fase 2 ainda não estiver no ar, tente novamente depois.',
+                'erro'
+            );
+            return false;
+        }
+
+        usuario = resultado.cliente || {};
+        // Backend antigo, sem papel: trata como cliente, sem acesso aqui.
+        const papel = usuario.role || 'cliente';
+
+        // Nome e e-mail reais da sessão; sem nome na API, o
+        // e-mail real identifica a conta (nada de nome fictício).
+        const nomeReal = nomeExibicao(usuario.full_name || usuario.nome || '');
+        document.getElementById('nome-usuario').textContent =
+            nomeReal || usuario.email || '';
+        const emailUsuario = document.getElementById('email-usuario');
+        if (emailUsuario) {
+            emailUsuario.textContent =
+                nomeReal && usuario.email ? usuario.email : '';
+        }
+        atualizarSaudacao(nomeReal);
+
+        // Selo de perfil: Proprietário x Funcionário, na sidebar
+        // e no cabeçalho, a partir do papel real da sessão.
+        const rotuloPerfil = ROTULOS_PERFIL[papel] || papel;
+        ['papel-usuario', 'selo-perfil-topo'].forEach(id => {
+            const elemento = document.getElementById(id);
+            if (elemento) elemento.textContent = rotuloPerfil;
+        });
+
+        if (papel !== areaEsperada) {
+            document.getElementById('acesso-negado').hidden = false;
+            document.getElementById('acesso-negado-texto').textContent =
+                'Sua conta é de ' + rotuloPerfil + ' e esta área é de ' +
+                (ROTULOS_PERFIL[areaEsperada] || areaEsperada) + '.';
+            document.getElementById('link-area-certa').href = paginaDaArea(papel);
+            return false;
+        }
+
+        document.getElementById('conteudo').hidden = false;
+        return true;
+    }
+
+    async function sair() {
+        try {
+            await chamarApi('/api/auth/logout', { method: 'POST' });
+            window.location.href = '../index.html';
+        } catch (erro) {
+            mostrarMensagem(erro.message, 'erro');
+        }
+    }
+
+    document.getElementById('botao-sair').addEventListener('click', sair);
+
+    // Trocar de perfil não troca o papel da conta (quem manda é
+    // o backend): encerra a sessão e volta para entrar de novo.
+    const botaoTrocarPerfil = document.getElementById('botao-trocar-perfil');
+    if (botaoTrocarPerfil) {
+        botaoTrocarPerfil.addEventListener('click', async () => {
+            if (window.confirm('Encerrar esta sessão para entrar com outra conta?')) {
+                await sair();
+            }
+        });
+    }
+
+    // ---------- Navegação da sidebar ----------
+
+    // Menu móvel (celular/tablet): o hambúrguer abre e fecha o
+    // painel de seções; escolher uma seção ou apertar Esc fecha.
+    // No desktop o botão nem aparece (CSS) e isto fica inerte.
+    const barraLateral = document.querySelector('.sidebar');
+    const botaoMenu = document.getElementById('botao-menu');
+
+    function fecharMenuMovel(devolverFoco) {
+        if (!barraLateral || !botaoMenu ||
+            !barraLateral.classList.contains('menu-aberto')) return;
+        barraLateral.classList.remove('menu-aberto');
+        botaoMenu.setAttribute('aria-expanded', 'false');
+        botaoMenu.setAttribute('aria-label',
+            'Abrir menu da Central do lojista');
+        if (devolverFoco) botaoMenu.focus();
+    }
+
+    if (barraLateral && botaoMenu) {
+        botaoMenu.addEventListener('click', () => {
+            const aberto = barraLateral.classList.toggle('menu-aberto');
+            botaoMenu.setAttribute('aria-expanded', String(aberto));
+            botaoMenu.setAttribute('aria-label', aberto
+                ? 'Fechar menu da Central do lojista'
+                : 'Abrir menu da Central do lojista');
+        });
+
+        document.addEventListener('keydown', evento => {
+            if (evento.key === 'Escape') fecharMenuMovel(true);
+        });
+
+        // Voltou para o desktop: painel sempre visível, sem
+        // estado "aberto" herdado do celular.
+        const telaGrande = window.matchMedia('(min-width: 901px)');
+        const aoMudarTela = evento => {
+            if (evento.matches) fecharMenuMovel(false);
+        };
+        if (telaGrande.addEventListener) {
+            telaGrande.addEventListener('change', aoMudarTela);
+        } else if (telaGrande.addListener) {
+            telaGrande.addListener(aoMudarTela);
+        }
+    }
+
+    function irParaSecao(chave) {
+        fecharMenuMovel(false);
+        document.querySelectorAll('[data-secao-alvo]').forEach(botao => {
+            botao.setAttribute('aria-pressed',
+                String(botao.dataset.secaoAlvo === chave));
+        });
+        document.querySelectorAll('[data-secao]').forEach(secao => {
+            secao.hidden = secao.dataset.secao !== chave;
+        });
+        window.scrollTo({ top: 0 });
+    }
+
+    document.querySelectorAll('[data-secao-alvo]').forEach(botao => {
+        botao.addEventListener('click', () => irParaSecao(botao.dataset.secaoAlvo));
+    });
+
+    // Atalhos dos cards da Visão geral (Ver pedidos, Gerenciar estoque).
+    document.querySelectorAll('[data-ir-secao]').forEach(botao => {
+        botao.addEventListener('click', () => irParaSecao(botao.dataset.irSecao));
+    });
+
+
+    // ---------- Avatar do pet (foto ou modelo por raça) ----------
+    // Mesma lista de modelos do site: foto real tem prioridade;
+    // sem foto, a ilustração do modelo; sem nenhum, a patinha.
+    const MODELOS_PET_EQUIPE = {
+        'cao-srd': ['SRD (viralata)', '#e8dcc3', '#b77d5b', 'caida'],
+        'cao-poodle': ['Poodle', '#e3e8dd', '#f2ede2', 'longa'],
+        'cao-shih-tzu': ['Shih Tzu', '#efe3d3', '#d9b98c', 'longa'],
+        'cao-lhasa-apso': ['Lhasa Apso', '#e8dcc3', '#c8a165', 'longa'],
+        'cao-yorkshire': ['Yorkshire', '#dfe6ea', '#8a6a4a', 'pontuda'],
+        'cao-maltes': ['Maltês', '#eef0e6', '#faf7ef', 'longa'],
+        'cao-spitz-alemao': ['Spitz Alemão', '#f3e2c7', '#e0a458', 'pontuda'],
+        'cao-pinscher': ['Pinscher', '#e3d5c8', '#6b4a35', 'pontuda'],
+        'cao-dachshund': ['Dachshund', '#e8dcc3', '#9a5b33', 'longa'],
+        'cao-pug': ['Pug', '#efe6d8', '#d8bd93', 'curta'],
+        'cao-bulldog-frances': ['Bulldog Francês', '#dfe6ea', '#a89a8c', 'pontuda'],
+        'cao-golden-retriever': ['Golden Retriever', '#f3e2c7', '#dca95c', 'caida'],
+        'cao-labrador': ['Labrador', '#e3e8dd', '#5d4a36', 'caida'],
+        'cao-border-collie': ['Border Collie', '#dfe6ea', '#3c3a38', 'pontuda'],
+        'cao-husky': ['Husky', '#dde7ee', '#7d8b96', 'pontuda'],
+        'cao-pastor-alemao': ['Pastor Alemão', '#e8dcc3', '#8a5f38', 'pontuda'],
+        'gato-srd': ['SRD', '#e8dcc3', '#c98d54', 'pontuda'],
+        'gato-siames': ['Siamês', '#efe6d8', '#e6d7bd', 'pontuda'],
+        'gato-persa': ['Persa', '#eef0e6', '#e8e2d4', 'curta'],
+        'gato-maine-coon': ['Maine Coon', '#e3d5c8', '#8a6a4a', 'pontuda'],
+        'gato-angora': ['Angorá', '#eef0e6', '#faf7ef', 'pontuda'],
+        'gato-british-shorthair': ['British Shorthair', '#dde7ee', '#8d99a6', 'curta'],
+        'gato-ragdoll': ['Ragdoll', '#efe3d3', '#d9c6a8', 'curta'],
+        'gato-bengal': ['Bengal', '#f3e2c7', '#c98d54', 'pontuda']
+    };
+
+    function elementoSvgEquipe(tag, atributos) {
+        const elemento = document.createElementNS(
+            'http://www.w3.org/2000/svg', tag);
+        Object.entries(atributos || {}).forEach(([nome, valor]) => {
+            elemento.setAttribute(nome, valor);
+        });
+        return elemento;
+    }
+
+    function avatarDoPet(pet) {
+        const caixa = criarElemento('span', 'avatar-pet');
+        const foto = pet && pet.foto_url;
+        if (typeof foto === 'string' &&
+            /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/
+                .test(foto)) {
+            const imagem = document.createElement('img');
+            imagem.src = foto;
+            imagem.alt = 'Foto de ' + ((pet && pet.nome) || 'pet');
+            caixa.appendChild(imagem);
+            return caixa;
+        }
+
+        const modelo = pet && MODELOS_PET_EQUIPE[pet.avatar_modelo];
+        const svg = elementoSvgEquipe('svg', {
+            viewBox: '0 0 100 100', role: 'img',
+            'aria-label': modelo
+                ? 'Modelo ' + modelo[0] : 'Pet sem foto'
+        });
+
+        if (!modelo) {
+            svg.appendChild(elementoSvgEquipe('rect', {
+                width: 100, height: 100, fill: '#eeeade'
+            }));
+            const cor = '#465f4e';
+            svg.append(
+                elementoSvgEquipe('ellipse', {
+                    cx: 50, cy: 64, rx: 17, ry: 13, fill: cor
+                }),
+                elementoSvgEquipe('circle', {
+                    cx: 28, cy: 46, r: 7, fill: cor
+                }),
+                elementoSvgEquipe('circle', {
+                    cx: 42, cy: 36, r: 7.5, fill: cor
+                }),
+                elementoSvgEquipe('circle', {
+                    cx: 58, cy: 36, r: 7.5, fill: cor
+                }),
+                elementoSvgEquipe('circle', {
+                    cx: 72, cy: 46, r: 7, fill: cor
+                })
+            );
+            caixa.appendChild(svg);
+            return caixa;
+        }
+
+        const [, fundo, pelo, orelha] = modelo;
+        const gato = String(pet.avatar_modelo).startsWith('gato-');
+        const escuro = '#493e35';
+        svg.appendChild(elementoSvgEquipe('rect', {
+            width: 100, height: 100, fill: fundo
+        }));
+        if (orelha === 'pontuda') {
+            svg.append(
+                elementoSvgEquipe('path', {
+                    d: 'M28 38 L22 12 L46 26 Z', fill: pelo
+                }),
+                elementoSvgEquipe('path', {
+                    d: 'M72 38 L78 12 L54 26 Z', fill: pelo
+                })
+            );
+        } else if (orelha === 'longa' || orelha === 'caida') {
+            const altura = orelha === 'longa' ? 52 : 40;
+            svg.append(
+                elementoSvgEquipe('ellipse', {
+                    cx: 24, cy: 30 + altura / 2, rx: 11,
+                    ry: altura / 2, fill: pelo
+                }),
+                elementoSvgEquipe('ellipse', {
+                    cx: 76, cy: 30 + altura / 2, rx: 11,
+                    ry: altura / 2, fill: pelo
+                })
+            );
+        } else {
+            svg.append(
+                elementoSvgEquipe('circle', {
+                    cx: 28, cy: 28, r: 10, fill: pelo
+                }),
+                elementoSvgEquipe('circle', {
+                    cx: 72, cy: 28, r: 10, fill: pelo
+                })
+            );
+        }
+        svg.append(
+            elementoSvgEquipe('circle', {
+                cx: 50, cy: 54, r: 30, fill: pelo
+            }),
+            elementoSvgEquipe('ellipse', {
+                cx: 50, cy: 68, rx: 15, ry: 11,
+                fill: '#ffffff', opacity: 0.55
+            }),
+            elementoSvgEquipe('circle', {
+                cx: 39, cy: 50, r: 3.4, fill: escuro
+            }),
+            elementoSvgEquipe('circle', {
+                cx: 61, cy: 50, r: 3.4, fill: escuro
+            }),
+            elementoSvgEquipe('ellipse', {
+                cx: 50, cy: 64, rx: 5, ry: 3.6,
+                fill: gato ? '#c47f7f' : escuro
+            }),
+            elementoSvgEquipe('path', {
+                d: 'M50 68 Q50 74 43 74 M50 68 Q50 74 57 74',
+                fill: 'none', stroke: escuro, 'stroke-width': 2,
+                'stroke-linecap': 'round'
+            })
+        );
+        caixa.appendChild(svg);
+        return caixa;
+    }
+
+    // ---------- Agenda ----------
+
+    async function alterarStatusAgendamento(id, status) {
+        const rotulo = ROTULOS_STATUS[status] || status;
+        if (!window.confirm('Marcar este agendamento como "' + rotulo + '"?')) return;
+        try {
+            await chamarApi('/api/admin/agendamentos/' + encodeURIComponent(id) + '/status', {
+                method: 'PATCH',
+                body: JSON.stringify({ status })
+            });
+            mostrarMensagem('Agendamento atualizado para "' + rotulo + '".', 'sucesso');
+            await carregarAgenda();
+            if (areaEsperada === 'dono') carregarClientes();
+        } catch (erro) {
+            mostrarMensagem(erro.message, 'erro');
+        }
+    }
+
+    function montarCartaoAgendamento(agendamento) {
+        const cartao = criarElemento('article', 'item');
+        const pet = agendamento.pet || {};
+        const cliente = agendamento.cliente || {};
+
+        const tituloCartao = criarElemento('div', 'titulo-com-avatar');
+        tituloCartao.appendChild(avatarDoPet(pet));
+        tituloCartao.appendChild(criarElemento('h3', null,
+            (agendamento.servico || 'Serviço') + ' — ' + (pet.nome || 'Pet')));
+        cartao.appendChild(tituloCartao);
+
+        const linhaStatus = criarElemento('p');
+        const selo = criarElemento('span',
+            'status status-' + (agendamento.status || ''),
+            ROTULOS_STATUS[agendamento.status] || agendamento.status || '');
+        linhaStatus.append(selo, document.createTextNode(
+            '  ' + formatarDataHora(agendamento.data_hora)));
+        cartao.appendChild(linhaStatus);
+
+        const detalhesPet = [pet.especie, pet.raca].filter(Boolean).join(' · ');
+        if (detalhesPet) cartao.appendChild(criarElemento('p', null, 'Pet: ' + detalhesPet));
+
+        const contato = [nomeExibicao(cliente.full_name), cliente.whatsapp, cliente.email]
+            .filter(Boolean).join(' · ');
+        if (contato) cartao.appendChild(criarElemento('p', null, 'Tutor: ' + contato));
+
+        // Consulta com veterinário: quem atende e o valor gravado.
+        const valorConsulta = Number(agendamento.valor_consulta_centavos);
+        if (agendamento.veterinario_nome || valorConsulta > 0) {
+            const partesVeterinario = [];
+            if (agendamento.veterinario_nome) {
+                partesVeterinario.push('Veterinário: ' +
+                    nomeExibicao(agendamento.veterinario_nome));
+            }
+            if (agendamento.modalidade_consulta) {
+                partesVeterinario.push('Modalidade: ' +
+                    (agendamento.modalidade_consulta === 'teleconsulta'
+                        ? 'Teleconsulta' : 'Presencial'));
+            }
+            if (valorConsulta > 0) {
+                partesVeterinario.push('Valor da consulta: ' +
+                    formatarCentavosEquipe(valorConsulta));
+            }
+            cartao.appendChild(criarElemento('p', 'veterinario-valor',
+                partesVeterinario.join(' · ')));
+        }
+
+        if (agendamento.observacoes) {
+            cartao.appendChild(criarElemento('p', null,
+                'Observações: ' + agendamento.observacoes));
+        }
+
+        // Ações conforme a situação atual.
+        const acoes = criarElemento('div', 'acoes');
+        const botoesPorStatus = {
+            aguardando_confirmacao: [
+                ['confirmado', 'Confirmar', 'botao'],
+                ['cancelado', 'Cancelar', 'botao perigo']
+            ],
+            confirmado: [
+                ['concluido', 'Concluir', 'botao'],
+                ['cancelado', 'Cancelar', 'botao perigo']
+            ]
+        };
+
+        (botoesPorStatus[agendamento.status] || []).forEach(([status, texto, classe]) => {
+            const botao = criarElemento('button', classe, texto);
+            botao.type = 'button';
+            botao.addEventListener('click', () =>
+                alterarStatusAgendamento(agendamento.id, status));
+            acoes.appendChild(botao);
+        });
+
+        if (acoes.children.length) cartao.appendChild(acoes);
+        return cartao;
+    }
+
+    async function carregarAgenda() {
+        const lista = document.getElementById('lista-agendamentos');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando agendamentos…');
+
+        const parametros = new URLSearchParams();
+        const data = document.getElementById('filtro-data').value;
+        const status = document.getElementById('filtro-status').value;
+        if (data) parametros.set('data', data);
+        if (status) parametros.set('status', status);
+
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/agendamentos' +
+                (parametros.toString() ? '?' + parametros.toString() : ''),
+                { method: 'GET' }
+            );
+            const agendamentos = resultado.agendamentos || [];
+            if (!agendamentos.length) {
+                estadoVazio(lista, 'Nenhum agendamento encontrado para este filtro.');
+                return;
+            }
+            lista.replaceChildren(...agendamentos.map(montarCartaoAgendamento));
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar a agenda: ' + erro.message);
+        }
+    }
+
+    const botaoFiltrar = document.getElementById('botao-filtrar-agenda');
+    if (botaoFiltrar) botaoFiltrar.addEventListener('click', carregarAgenda);
+
+    // Visão geral do funcionário é operacional: agenda do dia,
+    // sem resumo do negócio (esse é só do proprietário).
+    async function carregarAgendamentosHoje() {
+        if (!document.getElementById('indicador-agendamentos-hoje')) return;
+        const hoje = new Date();
+        const dataLocal = hoje.getFullYear() + '-' +
+            String(hoje.getMonth() + 1).padStart(2, '0') + '-' +
+            String(hoje.getDate()).padStart(2, '0');
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/agendamentos?data=' + encodeURIComponent(dataLocal),
+                { method: 'GET' });
+            definirIndicador('indicador-agendamentos-hoje',
+                (resultado.agendamentos || []).length);
+        } catch (erro) {
+            definirIndicador('indicador-agendamentos-hoje', null);
+        }
+    }
+
+    // ---------- Indicadores da Visão geral ----------
+
+    function definirIndicador(id, valor) {
+        const elemento = document.getElementById(id);
+        if (elemento) elemento.textContent =
+            valor === null || valor === undefined ? '—' : String(valor);
+    }
+
+    function produtoEsgotado(produto) {
+        return produto.disponivel === false ||
+            (produto.estoque !== undefined && produto.estoque !== null &&
+                Number(produto.estoque) <= 0);
+    }
+
+    function atualizarIndicadoresProdutos() {
+        if (!produtosCarregados) return;
+        definirIndicador('indicador-produtos-vitrine',
+            produtosCache.filter(produto => produto.publicado).length);
+        definirIndicador('indicador-esgotados',
+            produtosCache.filter(produtoEsgotado).length);
+
+        const atencao = document.getElementById('estoque-atencao');
+        if (!atencao) return;
+        const problemas = produtosCache.filter(produto =>
+            produtoEsgotado(produto) ||
+            produto.preco_centavos === null || produto.preco_centavos === undefined);
+        if (!problemas.length) {
+            estadoVazio(atencao, produtosCache.length
+                ? 'Nenhum produto esgotado ou aguardando preço.'
+                : 'Nenhum produto cadastrado ainda.');
+            return;
+        }
+        atencao.replaceChildren(...problemas.slice(0, 5).map(produto => {
+            const linha = criarElemento('div', 'registro');
+            const textos = criarElemento('div');
+            textos.appendChild(criarElemento('strong', null, produto.nome || 'Produto'));
+            textos.appendChild(criarElemento('p', null,
+                produtoEsgotado(produto)
+                    ? 'Esgotado ou marcado como não tem'
+                    : 'Aguardando preço do proprietário'));
+            linha.appendChild(textos);
+            return linha;
+        }));
+    }
+
+    // ---------- Produtos ----------
+
+    // Para quem o produto é: o backend guarda o código
+    // ('caes'|'gatos'|'caes_e_gatos') e a tela mostra o rótulo
+    // ('Cães'|'Gatos'|'Cães e gatos'). O select usa o código como
+    // value; esta normalização também aceita o rótulo, para um
+    // HTML antigo em cache não voltar a enviar "Cães e gatos" e
+    // o backend recusar com "Informe para quem é o produto…".
+    function normalizarParaProduto(valor) {
+        const codigos = {
+            caes: 'caes',
+            gatos: 'gatos',
+            caes_e_gatos: 'caes_e_gatos',
+            'cães': 'caes',
+            'cães e gatos': 'caes_e_gatos'
+        };
+        return codigos[String(valor || '').trim().toLowerCase()] || '';
+    }
+
+    function montarCartaoProduto(produto) {
+        const cartao = criarElemento('article', 'item');
+        const cabecalho = criarElemento('div', 'produto-cabecalho');
+
+        const urlImagem = imagemSegura(produto.imagem_url);
+        if (urlImagem) {
+            const imagem = document.createElement('img');
+            imagem.src = urlImagem;
+            imagem.alt = 'Foto de ' + (produto.nome || 'produto');
+            imagem.loading = 'lazy';
+            cabecalho.appendChild(imagem);
+        } else {
+            cabecalho.appendChild(criarElemento('div', 'sem-foto', 'Sem foto ainda'));
+        }
+
+        const textos = criarElemento('div');
+        textos.appendChild(criarElemento('h4', null, produto.nome || 'Produto'));
+        const rotulosPara = {
+            caes: 'Cães', gatos: 'Gatos', caes_e_gatos: 'Cães e gatos'
+        };
+        textos.appendChild(criarElemento('p', null,
+            [produto.marca, produto.categoria,
+             rotulosPara[produto.para] || produto.para, produto.tamanho_volume]
+                .filter(Boolean).join(' · ')));
+        textos.appendChild(criarElemento('p', null,
+            formatarPreco(produto.preco_centavos)));
+        if (areaEsperada !== 'dono') {
+            textos.appendChild(criarElemento('p', 'ajuda',
+                'Preço em modo leitura. Somente o proprietário pode alterar.'));
+        }
+
+        const tem = !produtoEsgotado(produto);
+        textos.appendChild(criarElemento('p', null,
+            (tem ? 'Tem no estoque' : 'Não tem no estoque') +
+            (produto.estoque !== undefined && produto.estoque !== null
+                ? ' (' + produto.estoque + ' un.)' : '') +
+            (produto.publicado ? ' · Publicado' : ' · Não publicado')));
+
+        if (produto.descricao) {
+            textos.appendChild(criarElemento('p', null, produto.descricao));
+        }
+        cabecalho.appendChild(textos);
+        cartao.appendChild(cabecalho);
+
+        const acoes = criarElemento('div', 'acoes');
+        const botaoEditar = criarElemento('button', 'botao secundario', 'Editar');
+        botaoEditar.type = 'button';
+        botaoEditar.addEventListener('click', () => preencherFormularioProduto(produto));
+        acoes.appendChild(botaoEditar);
+
+        // Atalho tem/não tem, sem abrir o formulário.
+        const botaoAlternar = criarElemento('button', 'botao secundario',
+            tem ? 'Marcar que não tem' : 'Marcar que tem');
+        botaoAlternar.type = 'button';
+        botaoAlternar.addEventListener('click', async () => {
+            try {
+                await chamarApi('/api/produtos/' + encodeURIComponent(produto.id), {
+                    method: 'PATCH',
+                    body: JSON.stringify({ disponivel: !tem })
+                });
+                mostrarMensagem('Disponibilidade atualizada.', 'sucesso');
+                await carregarProdutos();
+            } catch (erro) {
+                mostrarMensagem(erro.message, 'erro');
+            }
+        });
+        acoes.appendChild(botaoAlternar);
+        cartao.appendChild(acoes);
+        return cartao;
+    }
+
+    function renderizarProdutos() {
+        const lista = document.getElementById('lista-produtos');
+        if (!lista) return;
+        const busca = (document.getElementById('busca-produto').value || '')
+            .trim().toLowerCase();
+        const situacao = document.getElementById('filtro-situacao-produto').value;
+
+        const filtrados = produtosCache.filter(produto => {
+            const texto = [produto.nome, produto.marca, produto.categoria]
+                .filter(Boolean).join(' ').toLowerCase();
+            if (busca && !texto.includes(busca)) return false;
+            if (situacao === 'vitrine') return Boolean(produto.publicado);
+            if (situacao === 'aguardando_preco') {
+                return produto.preco_centavos === null ||
+                    produto.preco_centavos === undefined;
+            }
+            if (situacao === 'esgotados') return produtoEsgotado(produto);
+            if (situacao === 'nao_publicados') return !produto.publicado;
+            return true;
+        });
+
+        if (!filtrados.length) {
+            estadoVazio(lista, produtosCache.length
+                ? 'Nenhum produto encontrado para esta busca/filtro.'
+                : 'Nenhum produto cadastrado ainda.');
+            return;
+        }
+        lista.replaceChildren(...filtrados.map(montarCartaoProduto));
+    }
+
+    async function carregarProdutos() {
+        const lista = document.getElementById('lista-produtos');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando produtos…');
+        try {
+            const resultado = await chamarApi('/api/produtos', { method: 'GET' });
+            produtosCache = resultado.produtos || [];
+            produtosCarregados = true;
+            renderizarProdutos();
+            atualizarIndicadoresProdutos();
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar os produtos: ' + erro.message);
+            const atencao = document.getElementById('estoque-atencao');
+            if (atencao) estadoVazio(atencao, 'Não foi possível carregar o estoque.');
+        }
+    }
+
+    ['busca-produto', 'filtro-situacao-produto'].forEach(id => {
+        const campo = document.getElementById(id);
+        if (campo) campo.addEventListener('input', renderizarProdutos);
+    });
+
+    function atualizarPreviewFoto() {
+        const url = imagemSegura(document.getElementById('produto-imagem').value.trim());
+        const preview = document.getElementById('produto-foto-preview');
+        const semPreview = document.getElementById('produto-sem-preview');
+        if (!preview) return;
+        preview.hidden = !url;
+        if (url) preview.src = url;
+        if (semPreview) semPreview.hidden = Boolean(url);
+    }
+
+    function limparFormularioProduto() {
+        const formulario = document.getElementById('formulario-produto');
+        formulario.reset();
+        // A categoria detalhada preservada na edição não vira
+        // opção do cadastro de produto novo.
+        document.getElementById('produto-categoria')
+            .querySelectorAll('option[data-categoria-atual]')
+            .forEach(opcao => opcao.remove());
+        formulario.hidden = true;
+        document.getElementById('produto-id').value = '';
+        document.getElementById('titulo-formulario-produto').textContent = 'Novo produto';
+        document.getElementById('botao-salvar-produto').textContent = 'Cadastrar produto';
+        atualizarPreviewFoto();
+    }
+
+    function preencherFormularioProduto(produto) {
+        const formulario = document.getElementById('formulario-produto');
+        formulario.hidden = false;
+        document.getElementById('titulo-formulario-produto').textContent = 'Editar produto';
+        document.getElementById('produto-id').value = produto.id;
+        document.getElementById('produto-nome').value = produto.nome || '';
+        document.getElementById('produto-marca').value = produto.marca || '';
+        // Produtos já cadastrados podem ter categoria detalhada
+        // (ex.: "Ração para cães", "Brinquedo") fora das opções da
+        // vitrine; sem uma opção igual, o select ficaria vazio e
+        // editar só a foto obrigaria a trocar a categoria. A
+        // categoria atual entra como opção para ser preservada.
+        const campoCategoria = document.getElementById('produto-categoria');
+        campoCategoria.querySelectorAll('option[data-categoria-atual]')
+            .forEach(opcao => opcao.remove());
+        if (produto.categoria &&
+            ![...campoCategoria.options].some(
+                opcao => opcao.value === produto.categoria)) {
+            const opcaoAtual = document.createElement('option');
+            opcaoAtual.value = produto.categoria;
+            opcaoAtual.textContent = produto.categoria;
+            opcaoAtual.dataset.categoriaAtual = 'true';
+            campoCategoria.appendChild(opcaoAtual);
+        }
+        campoCategoria.value = produto.categoria || '';
+        const campoPara = document.getElementById('produto-para');
+        campoPara.value =
+            normalizarParaProduto(produto.para) || 'caes_e_gatos';
+        if (!campoPara.value) {
+            // HTML antigo em cache, com o rótulo como value das
+            // opções: pré-preenche pelo rótulo (o envio normaliza).
+            const rotulosPara = {
+                caes: 'Cães', gatos: 'Gatos', caes_e_gatos: 'Cães e gatos'
+            };
+            campoPara.value = rotulosPara[
+                normalizarParaProduto(produto.para) || 'caes_e_gatos'];
+        }
+        document.getElementById('produto-tamanho').value = produto.tamanho_volume || '';
+        document.getElementById('produto-imagem').value = produto.imagem_url || '';
+        document.getElementById('produto-estoque').value =
+            produto.estoque === undefined || produto.estoque === null ? 0 : produto.estoque;
+        document.getElementById('produto-descricao').value = produto.descricao || '';
+        document.getElementById('produto-disponivel').checked = produto.disponivel !== false;
+
+        // Preço e publicação só existem na área do dono.
+        const campoPreco = document.getElementById('produto-preco');
+        if (campoPreco) {
+            campoPreco.value = produto.preco_centavos === null ||
+                produto.preco_centavos === undefined
+                ? ''
+                : (produto.preco_centavos / 100).toFixed(2);
+        }
+        const campoPublicado = document.getElementById('produto-publicado');
+        if (campoPublicado) campoPublicado.checked = Boolean(produto.publicado);
+
+        document.getElementById('botao-salvar-produto').textContent = 'Salvar alterações';
+        atualizarPreviewFoto();
+        formulario.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('produto-nome').focus();
+    }
+
+    const formularioProduto = document.getElementById('formulario-produto');
+    if (formularioProduto) {
+        document.getElementById('botao-cancelar-produto')
+            .addEventListener('click', limparFormularioProduto);
+        document.getElementById('botao-novo-produto')
+            .addEventListener('click', () => {
+                limparFormularioProduto();
+                formularioProduto.hidden = false;
+                document.getElementById('produto-nome').focus();
+            });
+        document.getElementById('produto-imagem')
+            .addEventListener('input', atualizarPreviewFoto);
+
+        formularioProduto.addEventListener('submit', async evento => {
+            evento.preventDefault();
+
+            const id = document.getElementById('produto-id').value;
+            const dados = {
+                nome: document.getElementById('produto-nome').value.trim(),
+                marca: document.getElementById('produto-marca').value.trim() || null,
+                categoria: document.getElementById('produto-categoria').value,
+                para: normalizarParaProduto(
+                    document.getElementById('produto-para').value),
+                tamanho_volume: document.getElementById('produto-tamanho').value.trim() || null,
+                descricao: document.getElementById('produto-descricao').value.trim(),
+                imagem_url: document.getElementById('produto-imagem').value.trim() || null,
+                estoque: Number(document.getElementById('produto-estoque').value || 0),
+                disponivel: document.getElementById('produto-disponivel').checked
+            };
+
+            if (!dados.nome || !dados.categoria) {
+                mostrarMensagem('Informe nome e categoria do produto.', 'erro');
+                return;
+            }
+            if (!dados.para) {
+                mostrarMensagem(
+                    'Informe para quem é o produto: cães, gatos ou cães e gatos.',
+                    'erro');
+                return;
+            }
+            if (!Number.isInteger(dados.estoque) || dados.estoque < 0) {
+                mostrarMensagem('O estoque precisa ser um número inteiro a partir de zero.', 'erro');
+                return;
+            }
+            if (dados.imagem_url && !imagemSegura(dados.imagem_url)) {
+                mostrarMensagem('A URL da imagem precisa começar com http:// ou https://.', 'erro');
+                return;
+            }
+
+            // Funcionário nunca envia preço; o backend também deve recusar.
+            if (areaEsperada === 'dono') {
+                const precoTexto = document.getElementById('produto-preco').value;
+                const publicado = document.getElementById('produto-publicado').checked;
+                if (precoTexto !== '') {
+                    const preco = Number(precoTexto.replace(',', '.'));
+                    if (!Number.isFinite(preco) || preco < 0) {
+                        mostrarMensagem('Informe um preço válido.', 'erro');
+                        return;
+                    }
+                    dados.preco_centavos = Math.round(preco * 100);
+                } else if (!id) {
+                    dados.preco_centavos = null;
+                }
+                if (publicado && dados.preco_centavos === null) {
+                    mostrarMensagem('Para publicar, informe o preço do produto.', 'erro');
+                    return;
+                }
+                dados.publicado = publicado;
+            }
+
+            try {
+                await chamarApi(id ? '/api/produtos/' + encodeURIComponent(id) : '/api/produtos', {
+                    method: id ? 'PATCH' : 'POST',
+                    body: JSON.stringify(dados)
+                });
+                mostrarMensagem(id ? 'Produto atualizado.' : 'Produto cadastrado.', 'sucesso');
+                limparFormularioProduto();
+                await carregarProdutos();
+            } catch (erro) {
+                mostrarMensagem(erro.message, 'erro');
+            }
+        });
+    }
+
+    // ---------- Pedidos da lojinha ----------
+
+    let pedidosCache = [];
+
+    const ROTULOS_STATUS_PEDIDO = {
+        aguardando_confirmacao: 'Aguardando confirmação',
+        confirmado: 'Confirmado',
+        preparando: 'Preparando',
+        pronto_retirada: 'Pronto para retirada',
+        saiu_entrega: 'Saiu para entrega',
+        concluido: 'Concluído',
+        recusado: 'Recusado',
+        cancelado: 'Cancelado'
+    };
+
+    const ROTULOS_PAGAMENTO_PEDIDO = {
+        pix_apos_confirmacao: 'Pix após a loja confirmar',
+        pagar_na_retirada: 'Pagar na retirada'
+    };
+
+    function formatarCentavosEquipe(centavos) {
+        return (Number(centavos || 0) / 100).toLocaleString('pt-BR', {
+            style: 'currency', currency: 'BRL'
+        });
+    }
+
+    // Distância com vírgula decimal e 1 casa, ex.: "7,2 km".
+    function formatarKmEquipe(km) {
+        const numero = Number(km);
+        if (km === null || km === undefined || !Number.isFinite(numero)) return null;
+        return numero.toLocaleString('pt-BR', {
+            minimumFractionDigits: 1, maximumFractionDigits: 1
+        }) + ' km';
+    }
+
+    function enderecoPedidoTexto(endereco) {
+        if (!endereco) return '';
+        if (typeof endereco === 'string') return endereco;
+        return [
+            [endereco.rua, endereco.numero].filter(Boolean).join(', '),
+            endereco.complemento,
+            endereco.bairro,
+            endereco.cidade,
+            endereco.cep ? 'CEP ' + endereco.cep : null
+        ].filter(Boolean).join(' · ');
+    }
+
+    // Transições oferecidas na tela; o backend valida de novo.
+    function acoesDoPedido(pedido) {
+        const entrega = pedido.recebimento === 'entrega';
+        const mapa = {
+            aguardando_confirmacao: [
+                ['confirmado', 'Confirmar', 'botao'],
+                ['recusado', 'Recusar', 'botao perigo'],
+                ['cancelado', 'Cancelar', 'botao secundario']
+            ],
+            confirmado: [
+                ['preparando', 'Preparando', 'botao'],
+                ['cancelado', 'Cancelar', 'botao perigo']
+            ],
+            preparando: entrega
+                ? [['saiu_entrega', 'Saiu para entrega', 'botao'],
+                   ['cancelado', 'Cancelar', 'botao perigo']]
+                : [['pronto_retirada', 'Pronto para retirada', 'botao'],
+                   ['cancelado', 'Cancelar', 'botao perigo']],
+            pronto_retirada: [['concluido', 'Concluir', 'botao']],
+            saiu_entrega: [['concluido', 'Concluir', 'botao']]
+        };
+        return mapa[pedido.status] || [];
+    }
+
+    async function alterarStatusPedido(pedido, status) {
+        const rotulo = ROTULOS_STATUS_PEDIDO[status] || status;
+        const avisoEstoque = status === 'confirmado'
+            ? ' Confirmar baixa o estoque monitorado uma única vez.'
+            : (status === 'recusado' ? ' Recusar não altera o estoque.' : '');
+        if (!window.confirm(
+            'Marcar o pedido #' + pedido.id + ' como "' + rotulo + '"?' + avisoEstoque)) return;
+        try {
+            await chamarApi('/api/admin/pedidos/' + encodeURIComponent(pedido.id) + '/status', {
+                method: 'PATCH',
+                body: JSON.stringify({ status })
+            });
+            mostrarMensagem('Pedido #' + pedido.id + ' atualizado para "' + rotulo + '".', 'sucesso');
+            await Promise.all([carregarPedidosAdmin(), carregarPedidosAguardando()]);
+            carregarProdutos();
+        } catch (erro) {
+            mostrarMensagem(erro.message, 'erro');
+        }
+    }
+
+    function montarCartaoPedido(pedido) {
+        const cartao = criarElemento('article', 'item');
+        const cliente = pedido.cliente || {};
+
+        cartao.appendChild(criarElemento('h4', null,
+            'Pedido #' + pedido.id + ' — ' +
+            (nomeExibicao(cliente.full_name || cliente.nome) || cliente.email || 'Cliente')));
+
+        const linhaStatus = criarElemento('p');
+        linhaStatus.append(
+            criarElemento('span', 'status status-' + (pedido.status || ''),
+                ROTULOS_STATUS_PEDIDO[pedido.status] || pedido.status || ''),
+            document.createTextNode('  ' + formatarDataHora(pedido.created_at || pedido.criado_em))
+        );
+        cartao.appendChild(linhaStatus);
+
+        const contato = [cliente.whatsapp, cliente.email].filter(Boolean).join(' · ');
+        if (contato) cartao.appendChild(criarElemento('p', null, 'Cliente: ' + contato));
+
+        const listaItens = criarElemento('ul', 'itens-pedido-admin');
+        (pedido.itens || []).forEach(item => {
+            const nome = item.nome || (item.produto && item.produto.nome) || 'Produto';
+            const detalhe = [item.marca, item.tamanho_volume].filter(Boolean).join(' · ');
+            const subtotal = item.subtotal_centavos !== undefined
+                ? item.subtotal_centavos
+                : (item.preco_centavos !== undefined
+                    ? item.preco_centavos * item.quantidade : null);
+            listaItens.appendChild(criarElemento('li', null,
+                item.quantidade + 'x ' + nome + (detalhe ? ' (' + detalhe + ')' : '') +
+                (subtotal === null || subtotal === undefined
+                    ? '' : ' — ' + formatarCentavosEquipe(subtotal))));
+        });
+        if (listaItens.children.length) cartao.appendChild(listaItens);
+
+        cartao.appendChild(criarElemento('p', null,
+            pedido.recebimento === 'entrega'
+                ? 'Entrega' + (enderecoPedidoTexto(pedido.endereco)
+                    ? ' · ' + enderecoPedidoTexto(pedido.endereco) : '')
+                : 'Retirada na loja'));
+        cartao.appendChild(criarElemento('p', null,
+            'Pagamento: ' + (ROTULOS_PAGAMENTO_PEDIDO[pedido.pagamento] ||
+                pedido.pagamento || 'A combinar')));
+        if (pedido.observacoes) {
+            cartao.appendChild(criarElemento('p', null, 'Observações: ' + pedido.observacoes));
+        }
+
+        const valores = [];
+        if (pedido.subtotal_centavos !== undefined && pedido.subtotal_centavos !== null) {
+            valores.push('Produtos ' + formatarCentavosEquipe(pedido.subtotal_centavos));
+        }
+        if (pedido.frete_centavos !== undefined && pedido.frete_centavos !== null) {
+            const kmPedido = formatarKmEquipe(pedido.distancia_entrega_km);
+            valores.push('Frete ' + (pedido.frete_centavos === 0
+                ? 'grátis' : formatarCentavosEquipe(pedido.frete_centavos)) +
+                (kmPedido ? ' (' + kmPedido + ')' : ''));
+        }
+        if (pedido.total_centavos !== undefined && pedido.total_centavos !== null) {
+            valores.push('Total ' + formatarCentavosEquipe(pedido.total_centavos));
+        }
+        if (valores.length) {
+            const linhaValores = criarElemento('p');
+            linhaValores.appendChild(criarElemento('strong', null, valores.join(' · ')));
+            cartao.appendChild(linhaValores);
+        }
+
+        const acoes = criarElemento('div', 'acoes');
+        acoesDoPedido(pedido).forEach(([status, texto, classe]) => {
+            const botao = criarElemento('button', classe, texto);
+            botao.type = 'button';
+            botao.addEventListener('click', () => alterarStatusPedido(pedido, status));
+            acoes.appendChild(botao);
+        });
+        if (acoes.children.length) cartao.appendChild(acoes);
+        return cartao;
+    }
+
+    function renderizarPedidosAdmin() {
+        const lista = document.getElementById('lista-pedidos-admin');
+        if (!lista) return;
+        const busca = (document.getElementById('busca-pedido').value || '')
+            .trim().toLowerCase();
+        const filtrados = pedidosCache.filter(pedido => {
+            if (!busca) return true;
+            const cliente = pedido.cliente || {};
+            return [String(pedido.id), cliente.full_name, cliente.nome,
+                cliente.email, cliente.whatsapp]
+                .filter(Boolean).join(' ').toLowerCase().includes(busca);
+        });
+        if (!filtrados.length) {
+            estadoVazio(lista, pedidosCache.length
+                ? 'Nenhum pedido encontrado para esta busca.'
+                : 'Nenhum pedido neste filtro ainda.');
+            return;
+        }
+        lista.replaceChildren(...filtrados.map(montarCartaoPedido));
+    }
+
+    async function carregarPedidosAdmin() {
+        const lista = document.getElementById('lista-pedidos-admin');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando pedidos…');
+        const status = document.getElementById('filtro-status-pedido').value;
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/pedidos' + (status ? '?status=' + encodeURIComponent(status) : ''),
+                { method: 'GET' });
+            pedidosCache = resultado.pedidos || [];
+            renderizarPedidosAdmin();
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar os pedidos: ' + erro.message);
+        }
+    }
+
+    // Indicador e bloco da Visão geral: só aguardando confirmação.
+    async function carregarPedidosAguardando() {
+        const caixa = document.getElementById('pedidos-aguardando');
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/pedidos?status=aguardando_confirmacao', { method: 'GET' });
+            const pedidos = resultado.pedidos || [];
+            definirIndicador('indicador-pedidos', pedidos.length);
+            if (!caixa) return;
+            if (!pedidos.length) {
+                estadoVazio(caixa, 'Nenhum pedido aguardando a loja.');
+                return;
+            }
+            caixa.replaceChildren(...pedidos.slice(0, 5).map(pedido => {
+                const cliente = pedido.cliente || {};
+                const linha = criarElemento('div', 'registro');
+                const textos = criarElemento('div');
+                textos.appendChild(criarElemento('strong', null,
+                    'Pedido #' + pedido.id + ' — ' +
+                    (nomeExibicao(cliente.full_name || cliente.nome) || 'Cliente')));
+                textos.appendChild(criarElemento('p', null,
+                    (pedido.recebimento === 'entrega' ? 'Entrega' : 'Retirada') +
+                    (pedido.total_centavos !== undefined && pedido.total_centavos !== null
+                        ? ' · ' + formatarCentavosEquipe(pedido.total_centavos) : '')));
+                linha.appendChild(textos);
+                return linha;
+            }));
+        } catch (erro) {
+            definirIndicador('indicador-pedidos', null);
+            if (caixa) estadoVazio(caixa, 'Não foi possível carregar os pedidos.');
+        }
+    }
+
+    const buscaPedido = document.getElementById('busca-pedido');
+    if (buscaPedido) buscaPedido.addEventListener('input', renderizarPedidosAdmin);
+    const filtroStatusPedido = document.getElementById('filtro-status-pedido');
+    if (filtroStatusPedido) filtroStatusPedido.addEventListener('change', carregarPedidosAdmin);
+    const botaoFiltrarPedidos = document.getElementById('botao-filtrar-pedidos');
+    if (botaoFiltrarPedidos) botaoFiltrarPedidos.addEventListener('click', carregarPedidosAdmin);
+
+    // ---------- Entregas: retirada, frete por km e simulação ----------
+
+    // Composição clara do frete, ex.: "Entrega: R$ 18,80 —
+    // R$ 8,00 de base + 7,2 km × R$ 1,50, a partir do
+    // Shopping Barra. Prazo estimado de 60 min."
+    function textoComposicaoFreteEquipe(resultado) {
+        const frete = resultado.frete || {};
+        const distancia = resultado.distancia_km !== undefined &&
+            resultado.distancia_km !== null
+            ? resultado.distancia_km : frete.distancia_km;
+        const km = formatarKmEquipe(distancia);
+        const origem = !resultado.origem ||
+            resultado.origem === 'Shopping Barra, Salvador'
+            ? 'do Shopping Barra' : 'de ' + resultado.origem;
+        let texto = 'Entrega: ' +
+            formatarCentavosEquipe(resultado.frete_centavos);
+        if (frete.base_centavos !== undefined && frete.base_centavos !== null &&
+            frete.por_km_centavos !== undefined && frete.por_km_centavos !== null && km) {
+            texto += ' — ' + formatarCentavosEquipe(frete.base_centavos) +
+                ' de base + ' + km + ' × ' +
+                formatarCentavosEquipe(frete.por_km_centavos) +
+                ', a partir ' + origem;
+        } else if (km) {
+            texto += ' — calculado pela distância de ' + km +
+                ' a partir ' + origem;
+        }
+        texto += '.';
+        if (resultado.prazo_min) {
+            texto += ' Prazo estimado de ' + resultado.prazo_min + ' min.';
+        }
+        return texto;
+    }
+
+    function centavosParaCampo(centavos) {
+        return centavos === null || centavos === undefined
+            ? '' : (Number(centavos) / 100).toFixed(2);
+    }
+
+    // Aceita "8", "8,00" e "8.00"; devolve centavos ou null.
+    function campoParaCentavos(valor) {
+        const texto = String(valor || '').trim().replace(',', '.');
+        if (!texto) return null;
+        const numero = Number(texto);
+        if (!Number.isFinite(numero) || numero < 0) return null;
+        return Math.round(numero * 100);
+    }
+
+    async function carregarConfigEntregas() {
+        const consulta = document.getElementById('retirada-consulta');
+        const estado = document.getElementById('config-entregas-estado');
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/entregas/config', { method: 'GET' });
+            const retirada = resultado.retirada || {};
+            const frete = resultado.frete || {};
+
+            const campoAtiva = document.getElementById('retirada-ativa');
+            const campoOrientacao = document.getElementById('retirada-orientacao');
+            if (campoAtiva) campoAtiva.value = retirada.ativa === false ? 'false' : 'true';
+            if (campoOrientacao) campoOrientacao.value = retirada.orientacao || '';
+            if (consulta) {
+                consulta.replaceChildren(
+                    criarElemento('p', null,
+                        retirada.ativa === false
+                            ? 'Retirada desativada no momento.'
+                            : 'Retirada ativa · grátis.'),
+                    criarElemento('p', null,
+                        retirada.orientacao || 'Aguardar a confirmação da loja para retirar.')
+                );
+            }
+
+            const campos = {
+                'frete-base': centavosParaCampo(frete.base_centavos),
+                'frete-por-km': centavosParaCampo(frete.por_km_centavos),
+                'whatsapp-loja-entregas': resultado.whatsapp_loja || '',
+                'loja-latitude': frete.loja_latitude === null ||
+                    frete.loja_latitude === undefined ? '' : frete.loja_latitude,
+                'loja-longitude': frete.loja_longitude === null ||
+                    frete.loja_longitude === undefined ? '' : frete.loja_longitude
+            };
+            Object.entries(campos).forEach(([id, valor]) => {
+                const campo = document.getElementById(id);
+                if (campo) campo.value = valor;
+            });
+
+            // Funcionário só consulta: campos desabilitados,
+            // mesmo que o HTML da página mude um dia.
+            if (areaEsperada !== 'dono') {
+                Object.keys(campos).forEach(id => {
+                    const campo = document.getElementById(id);
+                    if (campo) campo.disabled = true;
+                });
+            }
+            if (estado) estado.textContent = '';
+        } catch (erro) {
+            if (consulta) {
+                estadoVazio(consulta, 'Não foi possível carregar a retirada: ' + erro.message);
+            }
+            if (estado) {
+                estado.textContent =
+                    'Não foi possível carregar a configuração de entregas: ' + erro.message;
+            }
+        }
+    }
+
+    const formularioRetirada = document.getElementById('formulario-retirada');
+    if (formularioRetirada) {
+        formularioRetirada.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            try {
+                await chamarApi('/api/admin/entregas/config', {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                        ativa: document.getElementById('retirada-ativa').value === 'true',
+                        orientacao: document.getElementById('retirada-orientacao').value.trim() || null
+                    })
+                });
+                mostrarMensagem('Retirada atualizada.', 'sucesso');
+                await carregarConfigEntregas();
+            } catch (erro) {
+                mostrarMensagem(erro.message, 'erro');
+            }
+        });
+    }
+
+    const formularioFreteKm = document.getElementById('formulario-frete-km');
+    if (formularioFreteKm && areaEsperada === 'dono') {
+        formularioFreteKm.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            const baseCentavos = campoParaCentavos(
+                document.getElementById('frete-base').value);
+            const porKmCentavos = campoParaCentavos(
+                document.getElementById('frete-por-km').value);
+            if (baseCentavos === null || porKmCentavos === null) {
+                mostrarMensagem(
+                    'Informe o valor base e o valor por km do frete.', 'erro');
+                return;
+            }
+
+            const dados = {
+                frete_base_centavos: baseCentavos,
+                frete_por_km_centavos: porKmCentavos
+            };
+
+            const whatsapp = document.getElementById('whatsapp-loja-entregas')
+                .value.trim();
+            if (whatsapp) {
+                const digitos = whatsapp.replace(/\D/g, '');
+                if (digitos.length < 10 || digitos.length > 15) {
+                    mostrarMensagem(
+                        'Informe o WhatsApp da loja com DDD, ou deixe em branco.', 'erro');
+                    return;
+                }
+                dados.whatsapp_loja = digitos;
+            }
+
+            // Latitude/longitude: só vão no PATCH se preenchidas.
+            const latitudeTexto = document.getElementById('loja-latitude')
+                .value.trim().replace(',', '.');
+            const longitudeTexto = document.getElementById('loja-longitude')
+                .value.trim().replace(',', '.');
+            if (latitudeTexto || longitudeTexto) {
+                const latitude = Number(latitudeTexto);
+                const longitude = Number(longitudeTexto);
+                if (!latitudeTexto || !longitudeTexto ||
+                    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+                    !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+                    mostrarMensagem(
+                        'Informe latitude (-90 a 90) e longitude (-180 a 180) válidas, ou deixe as duas em branco.',
+                        'erro');
+                    return;
+                }
+                dados.loja_latitude = latitude;
+                dados.loja_longitude = longitude;
+            }
+
+            const botao = document.getElementById('botao-salvar-frete-km');
+            if (botao) botao.disabled = true;
+            try {
+                await chamarApi('/api/admin/entregas/config', {
+                    method: 'PATCH',
+                    body: JSON.stringify(dados)
+                });
+                mostrarMensagem('Frete por quilômetro atualizado.', 'sucesso');
+                await carregarConfigEntregas();
+            } catch (erro) {
+                mostrarMensagem(erro.message, 'erro');
+            } finally {
+                if (botao) botao.disabled = false;
+            }
+        });
+    }
+
+    const formularioSimularCep = document.getElementById('formulario-simular-cep');
+    if (formularioSimularCep) {
+        const campoSimularCep = document.getElementById('simular-cep');
+        campoSimularCep.addEventListener('input', () => {
+            const digitos = campoSimularCep.value.replace(/\D/g, '').slice(0, 8);
+            campoSimularCep.value = digitos.length > 5
+                ? digitos.slice(0, 5) + '-' + digitos.slice(5) : digitos;
+        });
+        formularioSimularCep.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            const cep = campoSimularCep.value.replace(/\D/g, '');
+            const caixa = document.getElementById('resultado-simulacao-cep');
+            if (cep.length !== 8) {
+                caixa.textContent = 'Informe um CEP válido com 8 dígitos.';
+                campoSimularCep.focus();
+                return;
+            }
+            caixa.textContent = 'Calculando frete…';
+            try {
+                const resultado = await chamarApi('/api/entregas/cotar', {
+                    method: 'POST',
+                    body: JSON.stringify({ cep })
+                });
+                caixa.textContent = resultado.atende
+                    ? textoComposicaoFreteEquipe(resultado)
+                    : (resultado.mensagem || 'Ainda não entregamos nesse CEP.');
+            } catch (erro) {
+                // Inclui o 503 de cotação indisponível: mostra
+                // a mensagem da API (conferir pelo WhatsApp).
+                caixa.textContent = erro.message;
+            }
+        });
+    }
+
+    // ---------- Serviços e preços por porte ----------
+
+    // Porte pelo peso: pequeno até 10 kg, médio até 25 kg,
+    // grande acima de 25 kg (mesma regra do agendamento).
+    // Preço de porte null = a loja não atende aquele porte.
+    const PORTES_SERVICO = [
+        ['preco_pequeno_centavos', 'Pequeno (até 10 kg)'],
+        ['preco_medio_centavos', 'Médio (até 25 kg)'],
+        ['preco_grande_centavos', 'Grande (acima de 25 kg)']
+    ];
+
+    const ROTULOS_ESPECIE_SERVICO = {
+        caes: 'Cães', gatos: 'Gatos', caes_e_gatos: 'Cães e gatos'
+    };
+
+    const ROTULOS_COBRADO_POR = {
+        atendimento: 'Atendimento', diaria: 'Diária', sessao: 'Sessão'
+    };
+
+    const SUFIXO_COBRADO_POR = { diaria: '/diária', sessao: '/sessão' };
+
+    function formatarPrecoServico(centavos, servico) {
+        // Zero ou negativo é "sem preço", não R$ 0,00: era isso
+        // que fazia a consulta aparecer zerada quando o valor
+        // gravado era 0 em vez de null.
+        if (centavos === null || centavos === undefined ||
+            !(Number(centavos) > 0)) return null;
+        const valor = formatarCentavosEquipe(centavos) +
+            (SUFIXO_COBRADO_POR[servico.cobrado_por] || '');
+        return servico.a_partir_de ? 'a partir de ' + valor : valor;
+    }
+
+    // Linhas de preço: fixo e/ou portes atendidos (null omitido).
+    function linhasPrecoServico(servico) {
+        const linhas = [];
+        const fixo = formatarPrecoServico(servico.preco_fixo_centavos, servico);
+        if (fixo) linhas.push('Preço fixo: ' + fixo);
+        PORTES_SERVICO.forEach(([campo, rotulo]) => {
+            const preco = formatarPrecoServico(servico[campo], servico);
+            if (preco) linhas.push(rotulo + ': ' + preco);
+        });
+        return linhas.length ? linhas : ['Sem preço cadastrado'];
+    }
+
+    function montarCartaoServico(servico) {
+        const cartao = criarElemento('article', 'item servico-item');
+        const cabecalho = criarElemento('div', 'titulo-linha');
+        cabecalho.appendChild(criarElemento('h4', null, servico.nome || 'Serviço'));
+        cabecalho.appendChild(criarElemento('span',
+            'status ' + (servico.ativo === false ? 'status-cancelado' : 'status-confirmado'),
+            servico.ativo === false ? 'Inativo' : 'Ativo'));
+        cartao.appendChild(cabecalho);
+
+        const meta = [
+            ROTULOS_ESPECIE_SERVICO[servico.especie] || servico.especie,
+            'Cobrado por ' +
+                (ROTULOS_COBRADO_POR[servico.cobrado_por] || servico.cobrado_por || 'atendimento')
+                    .toLowerCase(),
+            servico.duracao_min ? servico.duracao_min + ' min' : null
+        ].filter(Boolean).join(' · ');
+        cartao.appendChild(criarElemento('p', null, meta));
+
+        if (servico.descricao) {
+            cartao.appendChild(criarElemento('p', null, servico.descricao));
+        }
+
+        const precos = criarElemento('ul', 'servico-precos');
+        linhasPrecoServico(servico).forEach(linha => {
+            precos.appendChild(criarElemento('li', null, linha));
+        });
+        cartao.appendChild(precos);
+
+        // Funcionário só consulta: sem botão de edição nem
+        // formulário. A API também recusa POST/PATCH dele (403).
+        if (areaEsperada === 'dono') {
+            const acoes = criarElemento('div', 'acoes');
+            const botaoEditar = criarElemento('button', 'botao secundario', 'Editar');
+            botaoEditar.type = 'button';
+            botaoEditar.addEventListener('click', () => preencherFormularioServico(servico));
+            acoes.appendChild(botaoEditar);
+            cartao.appendChild(acoes);
+        }
+        return cartao;
+    }
+
+    async function carregarServicosAdmin() {
+        const lista = document.getElementById('lista-servicos');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando serviços…');
+        try {
+            const resultado = await chamarApi('/api/admin/servicos', { method: 'GET' });
+            const servicos = resultado.servicos || [];
+            if (!servicos.length) {
+                estadoVazio(lista, 'Nenhum serviço cadastrado ainda.');
+                return;
+            }
+            lista.replaceChildren(...servicos.map(montarCartaoServico));
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar os serviços: ' + erro.message);
+        }
+    }
+
+    // ----- Formulário Novo/Editar serviço (só existe no dono) -----
+
+    function reaisParaCentavos(texto) {
+        const limpo = String(texto || '').trim();
+        if (limpo === '') return null;
+        // Aceita "60", "60,50", "60.50" e "1.234,56".
+        const valor = /^\d+\.\d{1,2}$/.test(limpo)
+            ? Number(limpo)
+            : Number(limpo.replace(/\./g, '').replace(',', '.'));
+        if (!Number.isFinite(valor) || valor < 0) return undefined;
+        return Math.round(valor * 100);
+    }
+
+    function centavosParaInput(centavos) {
+        return centavos === null || centavos === undefined
+            ? ''
+            : (centavos / 100).toFixed(2).replace('.', ',');
+    }
+
+    const CAMPOS_PRECO_SERVICO = [
+        ['preco_pequeno_centavos', 'servico-preco-pequeno'],
+        ['preco_medio_centavos', 'servico-preco-medio'],
+        ['preco_grande_centavos', 'servico-preco-grande'],
+        ['preco_fixo_centavos', 'servico-preco-fixo']
+    ];
+
+    // ----- Foto do serviço (só proprietário) -----
+    // Foto carregada fica aqui como data URL comprimida; a
+    // URL https digitada fica no campo. Ao salvar, vale a
+    // URL se houver, senão a foto carregada, senão null
+    // (sem foto / foto removida).
+    let fotoServicoAtual = null;
+
+    const PATA_SERVICO_EQUIPE_SVG = '<svg class="icone-svg" viewBox="0 0 24 24" ' +
+        'fill="currentColor" aria-hidden="true" focusable="false">' +
+        '<circle cx="5.5" cy="10" r="2.2"/><circle cx="9.5" cy="5.8" r="2.4"/>' +
+        '<circle cx="14.5" cy="5.8" r="2.4"/><circle cx="18.5" cy="10" r="2.2"/>' +
+        '<path d="M12 11.5c3.2 0 5.8 2.6 5.8 5.2 0 1.9-1.5 3.1-3.4 3.1' +
+        '-.9 0-1.5-.3-2.4-.3s-1.5.3-2.4.3c-1.9 0-3.4-1.2-3.4-3.1' +
+        '0-2.6 2.6-5.2 5.8-5.2z"/></svg>';
+
+    // Só https ou data URL de imagem dentro do limite do
+    // backend; qualquer outra coisa nunca vira src nem é
+    // enviada (javascript:, data:text etc. ficam de fora).
+    function imagemServicoValida(valor) {
+        if (typeof valor !== 'string') return null;
+        const limpo = valor.trim();
+        if (!limpo || limpo.length > 400000) return null;
+        if (/[\s<>"'`]/.test(limpo)) return null;
+        if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(limpo)) {
+            return limpo;
+        }
+        try {
+            const analisada = new URL(limpo);
+            return analisada.protocol === 'https:' ? limpo : null;
+        } catch (erro) {
+            return null;
+        }
+    }
+
+    function fotoServicoEscolhida() {
+        const campoUrl = document.getElementById('servico-imagem-url');
+        const url = campoUrl ? campoUrl.value.trim() : '';
+        if (url) return imagemServicoValida(url);
+        return imagemServicoValida(fotoServicoAtual);
+    }
+
+    function atualizarPreviaFotoServico() {
+        const previa = document.getElementById('servico-foto-previa');
+        if (!previa) return;
+        const foto = fotoServicoEscolhida();
+        previa.replaceChildren();
+        if (foto) {
+            const imagem = document.createElement('img');
+            imagem.src = foto;
+            const nome = document.getElementById('servico-nome');
+            imagem.alt = 'Foto do serviço' +
+                (nome && nome.value.trim() ? ' ' + nome.value.trim() : '');
+            previa.appendChild(imagem);
+        } else {
+            previa.innerHTML = PATA_SERVICO_EQUIPE_SVG;
+        }
+        const carregar = document.getElementById('botao-carregar-foto-servico');
+        if (carregar) {
+            carregar.textContent = foto ? 'Trocar foto' : 'Carregar foto';
+        }
+        const remover = document.getElementById('botao-remover-foto-servico');
+        const campoUrl = document.getElementById('servico-imagem-url');
+        if (remover) {
+            remover.hidden = !foto &&
+                !(campoUrl && campoUrl.value.trim()) && !fotoServicoAtual;
+        }
+    }
+
+    function mostrarErroFotoServico(mensagem) {
+        const erro = document.getElementById('servico-foto-erro');
+        if (erro) erro.textContent = mensagem || '';
+    }
+
+    // Igual à foto do pet: lado maior ~512px, JPEG, reduzindo
+    // até caber no limite que o backend aceita.
+    async function comprimirFotoServico(arquivo) {
+        const bitmap = await createImageBitmap(arquivo);
+        let lado = 512;
+        let qualidade = 0.82;
+        let dataUrl = '';
+        try {
+            for (let tentativa = 0; tentativa < 6; tentativa++) {
+                const escala = Math.min(1, lado / Math.max(bitmap.width, bitmap.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.max(1, Math.round(bitmap.width * escala));
+                canvas.height = Math.max(1, Math.round(bitmap.height * escala));
+                canvas.getContext('2d').drawImage(
+                    bitmap, 0, 0, canvas.width, canvas.height);
+                dataUrl = canvas.toDataURL('image/jpeg', qualidade);
+                if (dataUrl.length <= 380 * 1024) break;
+                lado = Math.round(lado * 0.75);
+                qualidade = Math.max(0.5, qualidade - 0.12);
+            }
+        } finally {
+            if (bitmap.close) bitmap.close();
+        }
+        if (!imagemServicoValida(dataUrl)) {
+            throw new Error('foto grande demais');
+        }
+        return dataUrl;
+    }
+
+    function limparFormularioServico() {
+        const formulario = document.getElementById('formulario-servico');
+        if (!formulario) return;
+        formulario.reset();
+        formulario.hidden = true;
+        document.getElementById('servico-id').value = '';
+        document.getElementById('titulo-formulario-servico').textContent = 'Novo serviço';
+        document.getElementById('botao-salvar-servico').textContent = 'Salvar serviço';
+        document.getElementById('servico-ativo').checked = true;
+        document.getElementById('servico-retorno').textContent = '';
+        fotoServicoAtual = null;
+        mostrarErroFotoServico('');
+        atualizarPreviaFotoServico();
+    }
+
+    function preencherFormularioServico(servico) {
+        const formulario = document.getElementById('formulario-servico');
+        if (!formulario) return;
+        formulario.hidden = false;
+        document.getElementById('titulo-formulario-servico').textContent = 'Editar serviço';
+        document.getElementById('servico-id').value = servico.id;
+        document.getElementById('servico-nome').value = servico.nome || '';
+        document.getElementById('servico-cobrado-por').value =
+            ROTULOS_COBRADO_POR[servico.cobrado_por] ? servico.cobrado_por : 'atendimento';
+        document.getElementById('servico-especie').value =
+            ROTULOS_ESPECIE_SERVICO[servico.especie] ? servico.especie : 'caes_e_gatos';
+        document.getElementById('servico-duracao').value =
+            servico.duracao_min === null || servico.duracao_min === undefined
+                ? '' : servico.duracao_min;
+        CAMPOS_PRECO_SERVICO.forEach(([campo, id]) => {
+            document.getElementById(id).value = centavosParaInput(servico[campo]);
+        });
+        document.getElementById('servico-descricao').value = servico.descricao || '';
+        document.getElementById('servico-a-partir-de').checked = Boolean(servico.a_partir_de);
+        document.getElementById('servico-ativo').checked = servico.ativo !== false;
+        document.getElementById('servico-retorno').textContent = '';
+        document.getElementById('botao-salvar-servico').textContent = 'Salvar serviço';
+        // Foto existente pré-preenche a prévia: data URL fica
+        // guardada; URL https volta para o campo. Valor fora
+        // do contrato é ignorado (não vira src nem reenvia).
+        const fotoExistente = imagemServicoValida(servico.imagem_url);
+        fotoServicoAtual = fotoExistente &&
+            fotoExistente.startsWith('data:image/') ? fotoExistente : null;
+        document.getElementById('servico-imagem-url').value =
+            fotoExistente && !fotoServicoAtual ? fotoExistente : '';
+        mostrarErroFotoServico('');
+        atualizarPreviaFotoServico();
+        formulario.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('servico-nome').focus();
+    }
+
+    const formularioServico = document.getElementById('formulario-servico');
+    if (formularioServico && areaEsperada === 'dono') {
+        document.getElementById('botao-novo-servico').addEventListener('click', () => {
+            limparFormularioServico();
+            formularioServico.hidden = false;
+            formularioServico.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            document.getElementById('servico-nome').focus();
+        });
+        document.getElementById('botao-cancelar-servico')
+            .addEventListener('click', limparFormularioServico);
+
+        const arquivoFotoServico =
+            document.getElementById('servico-foto-arquivo');
+        document.getElementById('botao-carregar-foto-servico')
+            .addEventListener('click', () => arquivoFotoServico.click());
+        arquivoFotoServico.addEventListener('change', async () => {
+            const escolhido = arquivoFotoServico.files &&
+                arquivoFotoServico.files[0];
+            arquivoFotoServico.value = '';
+            if (!escolhido) return;
+            mostrarErroFotoServico('');
+            try {
+                fotoServicoAtual = await comprimirFotoServico(escolhido);
+                document.getElementById('servico-imagem-url').value = '';
+                atualizarPreviaFotoServico();
+            } catch (erro) {
+                // Mantém foto/URL anteriores e o restante digitado.
+                mostrarErroFotoServico(
+                    'Não foi possível usar esta foto. Tente outra ' +
+                    'imagem JPEG, PNG ou WebP.');
+                atualizarPreviaFotoServico();
+            }
+        });
+        document.getElementById('botao-remover-foto-servico')
+            .addEventListener('click', () => {
+                fotoServicoAtual = null;
+                document.getElementById('servico-imagem-url').value = '';
+                mostrarErroFotoServico('');
+                atualizarPreviaFotoServico();
+            });
+        document.getElementById('servico-imagem-url')
+            .addEventListener('input', atualizarPreviaFotoServico);
+        atualizarPreviaFotoServico();
+
+        formularioServico.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            const retorno = document.getElementById('servico-retorno');
+            retorno.textContent = '';
+
+            const nome = document.getElementById('servico-nome').value.trim();
+            if (!nome) {
+                retorno.textContent = 'Informe o nome do serviço.';
+                document.getElementById('servico-nome').focus();
+                return;
+            }
+
+            const dados = {
+                nome,
+                descricao: document.getElementById('servico-descricao').value.trim() || null,
+                especie: document.getElementById('servico-especie').value,
+                cobrado_por: document.getElementById('servico-cobrado-por').value,
+                a_partir_de: document.getElementById('servico-a-partir-de').checked,
+                ativo: document.getElementById('servico-ativo').checked
+            };
+
+            for (const [campo, id] of CAMPOS_PRECO_SERVICO) {
+                const campoInput = document.getElementById(id);
+                const centavos = reaisParaCentavos(campoInput.value);
+                if (centavos === undefined) {
+                    retorno.textContent =
+                        'Informe preços válidos em reais (ex.: 60,00) ou deixe em branco.';
+                    campoInput.focus();
+                    return;
+                }
+                dados[campo] = centavos;
+            }
+            if (CAMPOS_PRECO_SERVICO.every(([campo]) => dados[campo] === null)) {
+                retorno.textContent =
+                    'Informe ao menos um preço: por porte ou o preço fixo.';
+                return;
+            }
+
+            const duracaoTexto = document.getElementById('servico-duracao').value.trim();
+            const duracao = duracaoTexto === '' ? null : Number(duracaoTexto);
+            if (duracao !== null && (!Number.isInteger(duracao) || duracao <= 0)) {
+                retorno.textContent =
+                    'A duração precisa ser um número inteiro de minutos, ou ficar em branco.';
+                document.getElementById('servico-duracao').focus();
+                return;
+            }
+            dados.duracao_min = duracao;
+
+            const urlFoto = document.getElementById('servico-imagem-url')
+                .value.trim();
+            if (urlFoto && !imagemServicoValida(urlFoto)) {
+                retorno.textContent =
+                    'A URL da foto precisa ser um endereço https válido, ' +
+                    'ou deixe o campo em branco.';
+                document.getElementById('servico-imagem-url').focus();
+                return;
+            }
+            // null remove a foto; erro da API mantém tudo como está.
+            dados.imagem_url = fotoServicoEscolhida();
+
+            const id = document.getElementById('servico-id').value;
+            const botaoSalvar = document.getElementById('botao-salvar-servico');
+            botaoSalvar.disabled = true;
+            botaoSalvar.textContent = 'Salvando…';
+            try {
+                await chamarApi(
+                    id ? '/api/admin/servicos/' + encodeURIComponent(id)
+                       : '/api/admin/servicos',
+                    { method: id ? 'PATCH' : 'POST', body: JSON.stringify(dados) });
+                mostrarMensagem(
+                    id ? 'Serviço "' + nome + '" atualizado.'
+                       : 'Serviço "' + nome + '" criado.',
+                    'sucesso');
+                limparFormularioServico();
+                await carregarServicosAdmin();
+            } catch (erro) {
+                // Erro não apaga o digitado: formulário fica como está.
+                retorno.textContent = 'Não foi possível salvar: ' + erro.message;
+                mostrarMensagem(erro.message, 'erro');
+            } finally {
+                botaoSalvar.disabled = false;
+                botaoSalvar.textContent = 'Salvar serviço';
+            }
+        });
+    }
+
+    // ---------- Veterinários da consulta ----------
+
+    // Dentro da seção Serviços (04), sem mexer na numeração:
+    // dono cadastra/edita/desativa; funcionário só consulta
+    // quem atende. A API também recusa alteração do
+    // funcionário (403).
+    let veterinariosCache = [];
+
+    const DIAS_VETERINARIO_EQUIPE = {
+        1: 'Segunda', 2: 'Terça', 3: 'Quarta',
+        4: 'Quinta', 5: 'Sexta', 6: 'Sábado'
+    };
+    const DIAS_VETERINARIO_CURTO_EQUIPE = {
+        1: 'Seg', 2: 'Ter', 3: 'Qua', 4: 'Qui', 5: 'Sex', 6: 'Sáb'
+    };
+    const HORAS_VETERINARIO_EQUIPE =
+        [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+
+    function modalidadeVeterinarioEquipe(veterinario) {
+        const modalidade = veterinario && veterinario.modalidade;
+        return ['presencial', 'teleconsulta', 'ambos']
+            .includes(modalidade) ? modalidade : 'presencial';
+    }
+
+    function rotuloModalidadeEquipe(veterinario) {
+        const modalidade = modalidadeVeterinarioEquipe(veterinario);
+        if (modalidade === 'teleconsulta') return 'Teleconsulta';
+        if (modalidade === 'ambos') {
+            return 'Presencial ou teleconsulta';
+        }
+        return 'Presencial';
+    }
+
+    function gradeHorariosEquipe(veterinario) {
+        const horarios = (veterinario && veterinario.horarios) || {};
+        const grade = {};
+        Object.keys(DIAS_VETERINARIO_EQUIPE).forEach(dia => {
+            const horas = Array.isArray(horarios[dia])
+                ? [...new Set(horarios[dia].map(Number))]
+                    .filter(hora => HORAS_VETERINARIO_EQUIPE
+                        .includes(hora))
+                    .sort((a, b) => a - b)
+                : [];
+            if (horas.length) grade[dia] = horas;
+        });
+        return grade;
+    }
+
+    /* Resumo da grade: {} vira o padrão seg–sáb 08h–17h. */
+    function resumoHorariosEquipe(veterinario) {
+        const grade = gradeHorariosEquipe(veterinario);
+        const dias = Object.keys(grade);
+        if (!dias.length) {
+            return 'Segunda a sábado, inícios das 08h às 17h ' +
+                '(horário padrão)';
+        }
+        const porHorario = new Map();
+        dias.forEach(dia => {
+            const chave = grade[dia].join(',');
+            if (!porHorario.has(chave)) porHorario.set(chave, []);
+            porHorario.get(chave).push(dia);
+        });
+        return [...porHorario.entries()]
+            .map(([chave, diasDoGrupo]) => {
+                const horas = chave.split(',').map(Number);
+                const rotuloDias = diasDoGrupo.length === 6
+                    ? 'Segunda a sábado'
+                    : diasDoGrupo.map(dia =>
+                        DIAS_VETERINARIO_CURTO_EQUIPE[dia]).join(', ');
+                const seguidas = horas.every((hora, indice) =>
+                    indice === 0 || hora === horas[indice - 1] + 1);
+                const fmt = hora =>
+                    String(hora).padStart(2, '0') + 'h';
+                const rotuloHoras = seguidas && horas.length > 2
+                    ? 'inícios das ' + fmt(horas[0]) + ' às ' +
+                      fmt(horas[horas.length - 1])
+                    : horas.map(fmt).join(', ');
+                return rotuloDias + ': ' + rotuloHoras;
+            }).join(' · ');
+    }
+
+    function montarCartaoVeterinario(veterinario) {
+        const cartao = criarElemento('article', 'item veterinario-item');
+        const cabecalho = criarElemento('div', 'titulo-linha');
+        cabecalho.appendChild(criarElemento('h4', null,
+            nomeExibicao(veterinario.nome) || 'Veterinário'));
+        cabecalho.appendChild(criarElemento('span',
+            'status ' + (veterinario.ativo === false
+                ? 'status-cancelado' : 'status-confirmado'),
+            veterinario.ativo === false ? 'Inativo' : 'Ativo'));
+        cartao.appendChild(cabecalho);
+
+        if (veterinario.especialidade) {
+            cartao.appendChild(criarElemento('p', null,
+                veterinario.especialidade));
+        }
+
+        const valor = Number(veterinario.valor_consulta_centavos);
+        cartao.appendChild(criarElemento('p', 'veterinario-valor',
+            valor > 0
+                ? 'Valor da consulta: ' + formatarCentavosEquipe(valor)
+                : 'Valor da consulta a confirmar pela loja'));
+        cartao.appendChild(criarElemento('p', null,
+            'Modalidade: ' + rotuloModalidadeEquipe(veterinario)));
+        cartao.appendChild(criarElemento('p', null,
+            'Horários: ' + resumoHorariosEquipe(veterinario)));
+        if (areaEsperada !== 'dono') {
+            cartao.appendChild(criarElemento('p', 'ajuda',
+                'Somente o proprietário pode alterar'));
+        }
+
+        if (areaEsperada === 'dono') {
+            const acoes = criarElemento('div', 'acoes');
+            const botaoEditar = criarElemento(
+                'button', 'botao secundario', 'Editar');
+            botaoEditar.type = 'button';
+            botaoEditar.addEventListener('click', () =>
+                preencherFormularioVeterinario(veterinario));
+            acoes.appendChild(botaoEditar);
+
+            if (veterinario.ativo === false) {
+                const botaoReativar = criarElemento(
+                    'button', 'botao secundario', 'Reativar');
+                botaoReativar.type = 'button';
+                botaoReativar.addEventListener('click', () =>
+                    reativarVeterinario(veterinario));
+                acoes.appendChild(botaoReativar);
+            } else {
+                const botaoDesativar = criarElemento(
+                    'button', 'botao perigo', 'Desativar');
+                botaoDesativar.type = 'button';
+                botaoDesativar.addEventListener('click', () =>
+                    desativarVeterinario(veterinario));
+                acoes.appendChild(botaoDesativar);
+            }
+            cartao.appendChild(acoes);
+        }
+        return cartao;
+    }
+
+    async function carregarVeterinariosAdmin() {
+        const lista = document.getElementById('lista-veterinarios');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando veterinários…');
+        try {
+            const resultado = await chamarApi(
+                '/api/admin/veterinarios', { method: 'GET' });
+            veterinariosCache = resultado.veterinarios || [];
+            if (!veterinariosCache.length) {
+                estadoVazio(lista, areaEsperada === 'dono'
+                    ? 'Nenhum veterinário cadastrado ainda. Cadastre ' +
+                      'os veterinários da loja para o cliente escolher ' +
+                      'quem vai atender na consulta.'
+                    : 'Nenhum veterinário cadastrado ainda. O ' +
+                      'proprietário cadastra os veterinários na ' +
+                      'Central dele.');
+                return;
+            }
+            lista.replaceChildren(
+                ...veterinariosCache.map(montarCartaoVeterinario));
+        } catch (erro) {
+            estadoVazio(lista,
+                'Não foi possível carregar os veterinários: ' +
+                erro.message);
+        }
+    }
+
+    async function desativarVeterinario(veterinario) {
+        const nome = nomeExibicao(veterinario.nome) || 'este veterinário';
+        if (!window.confirm(
+            'Desativar ' + nome + '? Ele sai da escolha do cliente ' +
+            'no agendamento, sem apagar as consultas já agendadas.')) {
+            return;
+        }
+        try {
+            await chamarApi(
+                '/api/admin/veterinarios/' +
+                    encodeURIComponent(veterinario.id),
+                { method: 'DELETE' });
+            mostrarMensagem(
+                'Veterinário "' + nome + '" desativado.', 'sucesso');
+            if (document.getElementById('veterinario-id') &&
+                document.getElementById('veterinario-id').value ===
+                    String(veterinario.id)) {
+                limparFormularioVeterinario();
+            }
+            await carregarVeterinariosAdmin();
+        } catch (erro) {
+            mostrarMensagem(erro.message, 'erro');
+        }
+    }
+
+    async function reativarVeterinario(veterinario) {
+        const nome = nomeExibicao(veterinario.nome) || 'este veterinário';
+        if (!window.confirm('Reativar ' + nome + '?')) return;
+        try {
+            await chamarApi(
+                '/api/admin/veterinarios/' +
+                    encodeURIComponent(veterinario.id),
+                {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                        nome: veterinario.nome,
+                        especialidade: veterinario.especialidade || '',
+                        valor_consulta_centavos:
+                            veterinario.valor_consulta_centavos,
+                        modalidade:
+                            modalidadeVeterinarioEquipe(veterinario),
+                        horarios: gradeHorariosEquipe(veterinario),
+                        ativo: true,
+                        ordem: veterinario.ordem
+                    })
+                });
+            mostrarMensagem(
+                'Veterinário "' + nome + '" reativado.', 'sucesso');
+            await carregarVeterinariosAdmin();
+        } catch (erro) {
+            mostrarMensagem(erro.message, 'erro');
+        }
+    }
+
+    // ----- Grade de horários do formulário (só existe no dono) -----
+
+    /* Monta seg–sáb com atalhos manhã/tarde/todos e caixas de
+       hora 08h–17h. Tudo desmarcado = horário padrão. */
+    function montarGradeHorariosVeterinario() {
+        const caixa = document.getElementById('veterinario-horarios');
+        if (!caixa || caixa.children.length) return;
+        Object.keys(DIAS_VETERINARIO_EQUIPE).forEach(dia => {
+            const linha = criarElemento('div', 'dia-horarios-veterinario');
+            linha.appendChild(criarElemento('strong', null,
+                DIAS_VETERINARIO_EQUIPE[dia]));
+            const atalhos = criarElemento('span', 'atalhos-horarios');
+            [['Manhã', [8, 9, 10, 11]],
+             ['Tarde', [12, 13, 14, 15, 16, 17]],
+             ['Todos', HORAS_VETERINARIO_EQUIPE],
+             ['Limpar', []]].forEach(([rotulo, horas]) => {
+                const botao = criarElemento(
+                    'button', 'botao secundario atalho-horario', rotulo);
+                botao.type = 'button';
+                botao.addEventListener('click', () => {
+                    linha.querySelectorAll('input[type="checkbox"]')
+                        .forEach(caixaHora => {
+                            caixaHora.checked =
+                                horas.includes(Number(caixaHora.value));
+                        });
+                    atualizarResumoGradeVeterinario();
+                });
+                atalhos.appendChild(botao);
+            });
+            linha.appendChild(atalhos);
+            const horasCaixa = criarElemento('span', 'horas-veterinario');
+            HORAS_VETERINARIO_EQUIPE.forEach(hora => {
+                const rotulo = criarElemento('label', 'hora-veterinario');
+                const caixaHora = document.createElement('input');
+                caixaHora.type = 'checkbox';
+                caixaHora.value = String(hora);
+                caixaHora.dataset.dia = dia;
+                caixaHora.addEventListener('change',
+                    atualizarResumoGradeVeterinario);
+                rotulo.append(caixaHora, document.createTextNode(
+                    String(hora).padStart(2, '0') + 'h'));
+                horasCaixa.appendChild(rotulo);
+            });
+            linha.appendChild(horasCaixa);
+            caixa.appendChild(linha);
+        });
+        const padrao = document.getElementById(
+            'botao-horarios-padrao-veterinario');
+        if (padrao) {
+            padrao.addEventListener('click', () => {
+                preencherGradeHorariosVeterinario({});
+            });
+        }
+        atualizarResumoGradeVeterinario();
+    }
+
+    function preencherGradeHorariosVeterinario(horarios) {
+        montarGradeHorariosVeterinario();
+        const grade = gradeHorariosEquipe({ horarios });
+        document.querySelectorAll(
+            '#veterinario-horarios input[type="checkbox"]')
+            .forEach(caixaHora => {
+                caixaHora.checked = (grade[caixaHora.dataset.dia] || [])
+                    .includes(Number(caixaHora.value));
+            });
+        atualizarResumoGradeVeterinario();
+    }
+
+    /* {} quando nada está marcado: o padrão seg–sáb 08h–17h. */
+    function coletarGradeHorariosVeterinario() {
+        const grade = {};
+        document.querySelectorAll(
+            '#veterinario-horarios input[type="checkbox"]:checked')
+            .forEach(caixaHora => {
+                const dia = caixaHora.dataset.dia;
+                if (!grade[dia]) grade[dia] = [];
+                grade[dia].push(Number(caixaHora.value));
+            });
+        Object.values(grade).forEach(horas =>
+            horas.sort((a, b) => a - b));
+        return grade;
+    }
+
+    function atualizarResumoGradeVeterinario() {
+        const resumo = document.getElementById(
+            'veterinario-horarios-resumo');
+        if (!resumo) return;
+        const grade = coletarGradeHorariosVeterinario();
+        resumo.textContent = Object.keys(grade).length
+            ? 'Horários escolhidos: ' +
+              resumoHorariosEquipe({ horarios: grade }) +
+              '. Dia sem horário marcado fica sem atendimento.'
+            : 'Nenhum horário marcado: vale o padrão, segunda a ' +
+              'sábado, inícios das 08h às 17h.';
+    }
+
+    // ----- Formulário Novo/Editar veterinário (só existe no dono) -----
+
+    function definirModalidadeVeterinario(modalidade) {
+        const valor = ['presencial', 'teleconsulta', 'ambos']
+            .includes(modalidade) ? modalidade : 'presencial';
+        document.querySelectorAll(
+            'input[name="veterinario-modalidade"]')
+            .forEach(opcao => { opcao.checked = opcao.value === valor; });
+    }
+
+    function lerModalidadeVeterinario() {
+        const marcada = document.querySelector(
+            'input[name="veterinario-modalidade"]:checked');
+        return marcada ? marcada.value : 'presencial';
+    }
+
+    function limparFormularioVeterinario() {
+        const formulario = document.getElementById('formulario-veterinario');
+        if (!formulario) return;
+        formulario.reset();
+        formulario.hidden = true;
+        document.getElementById('veterinario-id').value = '';
+        document.getElementById('titulo-formulario-veterinario')
+            .textContent = 'Novo veterinário';
+        document.getElementById('botao-salvar-veterinario')
+            .textContent = 'Salvar veterinário';
+        document.getElementById('veterinario-ativo').checked = true;
+        definirModalidadeVeterinario('presencial');
+        preencherGradeHorariosVeterinario({});
+        document.getElementById('veterinario-retorno').textContent = '';
+    }
+
+    function preencherFormularioVeterinario(veterinario) {
+        const formulario = document.getElementById('formulario-veterinario');
+        if (!formulario) return;
+        formulario.hidden = false;
+        document.getElementById('titulo-formulario-veterinario')
+            .textContent = 'Editar veterinário';
+        document.getElementById('veterinario-id').value = veterinario.id;
+        document.getElementById('veterinario-nome').value =
+            veterinario.nome || '';
+        document.getElementById('veterinario-especialidade').value =
+            veterinario.especialidade || '';
+        document.getElementById('veterinario-valor').value =
+            centavosParaInput(veterinario.valor_consulta_centavos);
+        document.getElementById('veterinario-ativo').checked =
+            veterinario.ativo !== false;
+        definirModalidadeVeterinario(
+            modalidadeVeterinarioEquipe(veterinario));
+        preencherGradeHorariosVeterinario(veterinario.horarios || {});
+        document.getElementById('veterinario-retorno').textContent = '';
+        document.getElementById('botao-salvar-veterinario')
+            .textContent = 'Salvar veterinário';
+        formulario.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        document.getElementById('veterinario-nome').focus();
+    }
+
+    const formularioVeterinario =
+        document.getElementById('formulario-veterinario');
+    if (formularioVeterinario && areaEsperada === 'dono') {
+        montarGradeHorariosVeterinario();
+        document.getElementById('botao-novo-veterinario')
+            .addEventListener('click', () => {
+                limparFormularioVeterinario();
+                formularioVeterinario.hidden = false;
+                formularioVeterinario.scrollIntoView({
+                    behavior: 'smooth', block: 'start'
+                });
+                document.getElementById('veterinario-nome').focus();
+            });
+        document.getElementById('botao-cancelar-veterinario')
+            .addEventListener('click', limparFormularioVeterinario);
+
+        formularioVeterinario.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            const retorno = document.getElementById('veterinario-retorno');
+            retorno.textContent = '';
+
+            const nome = document.getElementById('veterinario-nome')
+                .value.trim();
+            if (!nome) {
+                retorno.textContent = 'Informe o nome do veterinário.';
+                document.getElementById('veterinario-nome').focus();
+                return;
+            }
+
+            const campoValor = document.getElementById('veterinario-valor');
+            const valorCentavos = reaisParaCentavos(campoValor.value);
+            if (valorCentavos === null || valorCentavos === undefined ||
+                valorCentavos <= 0) {
+                retorno.textContent =
+                    'Informe o valor da consulta em reais ' +
+                    '(ex.: 150,00), maior que zero.';
+                campoValor.focus();
+                return;
+            }
+
+            const id = document.getElementById('veterinario-id').value;
+            const existente = veterinariosCache.find(veterinario =>
+                String(veterinario.id) === String(id));
+            const dados = {
+                nome,
+                especialidade: document
+                    .getElementById('veterinario-especialidade')
+                    .value.trim(),
+                valor_consulta_centavos: valorCentavos,
+                modalidade: lerModalidadeVeterinario(),
+                horarios: coletarGradeHorariosVeterinario(),
+                ativo: document.getElementById('veterinario-ativo').checked
+            };
+            if (existente && existente.ordem !== null &&
+                existente.ordem !== undefined) {
+                dados.ordem = existente.ordem;
+            }
+
+            const botaoSalvar =
+                document.getElementById('botao-salvar-veterinario');
+            botaoSalvar.disabled = true;
+            botaoSalvar.textContent = 'Salvando…';
+            try {
+                await chamarApi(
+                    id ? '/api/admin/veterinarios/' + encodeURIComponent(id)
+                       : '/api/admin/veterinarios',
+                    { method: id ? 'PATCH' : 'POST',
+                      body: JSON.stringify(dados) });
+                mostrarMensagem(
+                    id ? 'Veterinário "' + nome + '" atualizado.'
+                       : 'Veterinário "' + nome + '" cadastrado.',
+                    'sucesso');
+                limparFormularioVeterinario();
+                await carregarVeterinariosAdmin();
+            } catch (erro) {
+                // Erro não apaga o digitado: formulário fica como está.
+                retorno.textContent = 'Não foi possível salvar: ' + erro.message;
+                mostrarMensagem(erro.message, 'erro');
+            } finally {
+                botaoSalvar.disabled = false;
+                botaoSalvar.textContent = 'Salvar veterinário';
+            }
+        });
+    }
+
+    // ---------- Só dono: resumo, clientes e funcionários ----------
+
+    const ROTULOS_RESUMO = {
+        agendamentos_hoje: 'Agendamentos hoje',
+        aguardando_confirmacao: 'Aguardando confirmação',
+        confirmados: 'Confirmados',
+        concluidos: 'Concluídos',
+        cancelados: 'Cancelados',
+        clientes: 'Clientes cadastrados',
+        pets: 'Pets cadastrados',
+        produtos: 'Produtos',
+        produtos_sem_preco: 'Produtos aguardando preço',
+        funcionarios: 'Funcionários ativos'
+    };
+
+    function achatarResumo(objeto, prefixo, saida) {
+        Object.entries(objeto || {}).forEach(([chave, valor]) => {
+            const rotulo = prefixo ? prefixo + ' · ' + chave : chave;
+            if (valor && typeof valor === 'object' && !Array.isArray(valor)) {
+                achatarResumo(valor, rotulo, saida);
+            } else if (typeof valor === 'number' || typeof valor === 'string') {
+                saida.push([ROTULOS_RESUMO[chave] || rotulo.replace(/_/g, ' '), valor]);
+            }
+        });
+        return saida;
+    }
+
+    async function carregarResumo() {
+        try {
+            const resultado = await chamarApi('/api/admin/resumo', { method: 'GET' });
+            const resumo = resultado.resumo || resultado || {};
+            const linhas = achatarResumo(resumo, '', []);
+            // Clientes ativos e Clube Grátis vêm da lista real de
+            // clientes (carregarClientes), não do resumo: o resumo
+            // conta o total cadastrado, sem separar ativos.
+        } catch (erro) {
+            // Sem resumo, os indicadores seguem com os dados de
+            // produtos/agenda; nada de número fictício no lugar.
+            console.error('Resumo indisponível:', erro.message);
+        }
+    }
+
+    function renderizarClientes() {
+        const lista = document.getElementById('lista-clientes');
+        if (!lista) return;
+        const busca = (document.getElementById('busca-cliente').value || '')
+            .trim().toLowerCase();
+        const filtroPlano = document.getElementById('filtro-plano-cliente');
+        const filtroSituacao = document.getElementById('filtro-situacao-cliente');
+        const filtrados = clientesCache.filter(cliente => {
+            const combinaBusca = [cliente.full_name, cliente.email, cliente.whatsapp, cliente.cpf_mascarado]
+                .filter(Boolean).join(' ').toLowerCase().includes(busca);
+            // Todos os clientes estão no plano gratuito; ninguém é
+            // Premium enquanto as assinaturas não existirem.
+            const combinaPlano = !filtroPlano || filtroPlano.value !== 'premium';
+            const combinaSituacao = !filtroSituacao || filtroSituacao.value === 'todos' ||
+                (filtroSituacao.value === 'ativo') === (cliente.ativo !== false);
+            return combinaBusca && combinaPlano && combinaSituacao;
+        });
+        if (!filtrados.length) {
+            estadoVazio(lista, clientesCache.length
+                ? 'Nenhum cliente encontrado para esta busca.'
+                : 'Nenhum cliente cadastrado ainda.');
+            return;
+        }
+        lista.replaceChildren(...filtrados.map(cliente => {
+            const cartao = criarElemento('article', 'item');
+            cartao.appendChild(criarElemento('h4', null, nomeExibicao(cliente.full_name) || 'Cliente'));
+            const contato = [cliente.whatsapp, cliente.email].filter(Boolean).join(' · ');
+            if (contato) cartao.appendChild(criarElemento('p', null, contato));
+            const detalhes = [];
+            if (cliente.cpf_mascarado) detalhes.push('CPF ' + cliente.cpf_mascarado);
+            const totalPets = Number(cliente.total_pets) || 0;
+            detalhes.push(totalPets === 1 ? '1 pet' : totalPets + ' pets');
+            if (cliente.created_at) {
+                const cadastro = new Date(cliente.created_at);
+                if (!Number.isNaN(cadastro.getTime())) {
+                    detalhes.push('Cliente desde ' + cadastro.toLocaleDateString('pt-BR'));
+                }
+            }
+            cartao.appendChild(criarElemento('p', null, detalhes.join(' · ')));
+            // Sem backend de planos, todo cliente cadastrado está
+            // no plano gratuito do Clube — nunca "em breve".
+            cartao.appendChild(criarElemento('span', 'chip', 'Plano: Gratuito'));
+            if (cliente.ativo === false) {
+                cartao.appendChild(criarElemento('span', 'chip', 'Conta inativa'));
+            }
+            return cartao;
+        }));
+    }
+
+    // Todos os clientes cadastrados vêm da rota do proprietário
+    // (/api/admin/clientes), não dos agendamentos: quem acabou de se
+    // cadastrar e ainda não agendou também precisa aparecer aqui.
+    // Ordenação: cadastros mais recentes primeiro.
+    // Indicadores da Visão geral a partir dos clientes reais:
+    // ativos = contas ativas; Clube Grátis = clientes no plano
+    // gratuito (hoje, todos os ativos); Premium = nenhum, até as
+    // assinaturas existirem.
+    function atualizarIndicadoresClientes() {
+        const ativos = clientesCache.filter(cliente => cliente.ativo !== false).length;
+        definirIndicador('indicador-clientes', ativos);
+        definirIndicador('indicador-clube-gratis', ativos);
+        definirIndicador('indicador-premium', 0);
+    }
+
+    async function carregarClientes() {
+        const lista = document.getElementById('lista-clientes');
+        if (!lista) return;
+        try {
+            const resultado = await chamarApi('/api/admin/clientes', { method: 'GET' });
+            clientesCache = (resultado.clientes || []).slice().sort((a, b) =>
+                String(b.created_at || '').localeCompare(String(a.created_at || '')));
+            atualizarIndicadoresClientes();
+            renderizarClientes();
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar os clientes: ' + erro.message);
+        }
+    }
+
+    const buscaCliente = document.getElementById('busca-cliente');
+    if (buscaCliente) buscaCliente.addEventListener('input', renderizarClientes);
+    ['filtro-plano-cliente', 'filtro-situacao-cliente'].forEach(id => {
+        const filtro = document.getElementById(id);
+        if (filtro) filtro.addEventListener('change', renderizarClientes);
+    });
+
+    async function carregarFuncionarios() {
+        const lista = document.getElementById('lista-funcionarios');
+        if (!lista) return;
+        estadoVazio(lista, 'Carregando funcionários…');
+        try {
+            const resultado = await chamarApi('/api/admin/funcionarios', { method: 'GET' });
+            const funcionarios = resultado.funcionarios || [];
+            if (!funcionarios.length) {
+                estadoVazio(lista, 'Nenhum funcionário cadastrado ainda.');
+                return;
+            }
+            lista.replaceChildren(...funcionarios.map(funcionario => {
+                const cartao = criarElemento('article', 'item');
+                cartao.appendChild(criarElemento('h3', null,
+                    nomeExibicao(funcionario.full_name || funcionario.nome) || 'Funcionário'));
+                const contato = [funcionario.email, funcionario.whatsapp]
+                    .filter(Boolean).join(' · ');
+                if (contato) cartao.appendChild(criarElemento('p', null, contato));
+                const linhaStatus = criarElemento('p');
+                linhaStatus.appendChild(criarElemento('span',
+                    'status ' + (funcionario.ativo === false
+                        ? 'status-cancelado' : 'status-confirmado'),
+                    funcionario.ativo === false ? 'Desativado' : 'Ativo'));
+                cartao.appendChild(linhaStatus);
+
+                const acoes = criarElemento('div', 'acoes');
+                const botao = criarElemento('button', 'botao secundario',
+                    funcionario.ativo === false ? 'Ativar' : 'Desativar');
+                botao.type = 'button';
+                botao.addEventListener('click', async () => {
+                    const ativar = funcionario.ativo === false;
+                    if (!window.confirm(
+                        (ativar ? 'Ativar' : 'Desativar') + ' este funcionário?')) return;
+                    try {
+                        await chamarApi(
+                            '/api/admin/funcionarios/' + encodeURIComponent(funcionario.id),
+                            { method: 'PATCH', body: JSON.stringify({ ativo: ativar }) }
+                        );
+                        mostrarMensagem('Funcionário atualizado.', 'sucesso');
+                        await carregarFuncionarios();
+                    } catch (erro) {
+                        mostrarMensagem(erro.message, 'erro');
+                    }
+                });
+                acoes.appendChild(botao);
+                cartao.appendChild(acoes);
+                return cartao;
+            }));
+        } catch (erro) {
+            estadoVazio(lista, 'Não foi possível carregar os funcionários: ' + erro.message);
+        }
+    }
+
+    const formularioFuncionario = document.getElementById('formulario-funcionario');
+    if (formularioFuncionario) {
+        formularioFuncionario.addEventListener('submit', async evento => {
+            evento.preventDefault();
+            const dados = {
+                nome: document.getElementById('funcionario-nome').value.trim(),
+                email: document.getElementById('funcionario-email').value.trim(),
+                whatsapp: document.getElementById('funcionario-whatsapp').value.trim(),
+                senha: document.getElementById('funcionario-senha').value
+            };
+            const retorno = document.getElementById('funcionario-retorno');
+            if (retorno) retorno.textContent = '';
+            if (!dados.nome || !dados.email || !dados.whatsapp || dados.senha.length < 8) {
+                const aviso = 'Preencha nome, e-mail, WhatsApp e uma senha inicial com pelo menos 8 caracteres.';
+                if (retorno) retorno.textContent = aviso;
+                mostrarMensagem(aviso, 'erro');
+                return;
+            }
+            const botao = document.getElementById('botao-cadastrar-funcionario');
+            if (botao) botao.disabled = true;
+            try {
+                await chamarApi('/api/admin/funcionarios', {
+                    method: 'POST',
+                    body: JSON.stringify(dados)
+                });
+                mostrarMensagem('Funcionário cadastrado: ' + dados.nome + '.', 'sucesso');
+                // Sucesso limpa o formulário, inclusive a senha inicial.
+                formularioFuncionario.reset();
+                await carregarFuncionarios();
+            } catch (erro) {
+                // Erro honesto, sem apagar o que foi digitado.
+                if (retorno) retorno.textContent = 'Não foi possível cadastrar: ' + erro.message;
+                mostrarMensagem(erro.message, 'erro');
+            } finally {
+                if (botao) botao.disabled = false;
+            }
+        });
+    }
+
+    // ---------- Início ----------
+
+    (async function iniciar() {
+        atualizarSaudacao();
+        if (!(await verificarAcesso())) return;
+        carregarAgenda();
+        carregarProdutos();
+        carregarPedidosAdmin();
+        carregarPedidosAguardando();
+        carregarConfigEntregas();
+        carregarServicosAdmin();
+        carregarVeterinariosAdmin();
+        carregarAgendamentosHoje();
+        if (areaEsperada === 'dono') {
+            carregarResumo();
+            carregarClientes();
+            carregarFuncionarios();
+        }
+    })();
+})();

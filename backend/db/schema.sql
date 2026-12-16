@@ -1,0 +1,612 @@
+-- Estrutura do banco de dados da Dengo de Pata.
+--
+-- Como aplicar (exemplo com o Neon):
+--   psql "$DATABASE_URL" -f backend/db/schema.sql
+--
+-- Este arquivo é idempotente: pode ser executado mais de uma vez sem erro.
+-- Atenção: "CREATE TABLE IF NOT EXISTS" NÃO altera tabelas que já existem.
+-- Para um banco que já está no ar (produção no Neon), aplique a migração
+-- da fase correspondente em db/migrations/, que altera as tabelas
+-- existentes sem apagar dados. Este arquivo é a foto completa da
+-- estrutura para instalações novas.
+
+-- ==========================================================
+-- Newsletter: cadastros do formulário do site
+-- ==========================================================
+CREATE TABLE IF NOT EXISTS newsletter (
+    id          BIGSERIAL PRIMARY KEY,
+    nome        VARCHAR(100) NOT NULL,
+    email       VARCHAR(254) NOT NULL,
+    whatsapp    VARCHAR(30),
+    -- Somente as preferências oferecidas no formulário do site.
+    preferencia VARCHAR(50) CHECK (
+        preferencia IS NULL OR preferencia IN (
+            'bem-estar-e-cuidados',
+            'novidades-da-marca',
+            'conteudos'
+        )
+    ),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    -- Um cadastro por e-mail; a API responde 409 quando ele se repete.
+    CONSTRAINT newsletter_email_unique UNIQUE (email)
+);
+
+-- ==========================================================
+-- Contas: clientes, funcionários e dono
+-- ==========================================================
+-- Todas as contas moram na mesma tabela; o que muda é o papel (role):
+-- - cliente: cadastro público pelo site, sempre com CPF;
+-- - funcionario: criado pelo dono, CPF opcional;
+-- - dono: promovido uma única vez fora do site
+--   (scripts/promover-dono.js).
+-- Conta inativa (ativo = FALSE) não consegue entrar e perde as sessões;
+-- é assim que um funcionário que sai da equipe perde o acesso.
+CREATE TABLE IF NOT EXISTS customers (
+    id            BIGSERIAL PRIMARY KEY,
+    full_name     VARCHAR(100) NOT NULL,
+    -- Opcional no banco porque funcionário pode não ter CPF cadastrado.
+    -- O cadastro público de cliente continua exigindo CPF na API.
+    -- Com CPF_HMAC_KEY configurada, o CPF não fica em texto: cpf fica
+    -- NULL e valem cpf_hash/cpf_ultimos_digitos abaixo. A coluna cpf
+    -- continua existindo para cadastros antigos ainda não migrados
+    -- (scripts/migrar-cpf.js) e para o modo sem chave.
+    cpf           CHAR(11),
+    -- HMAC-SHA256 dos 11 dígitos do CPF (chave CPF_HMAC_KEY do
+    -- ambiente). Detecta duplicidade sem guardar o CPF em texto.
+    cpf_hash      CHAR(64),
+    -- Os 4 últimos dígitos do CPF, só para exibição mascarada à
+    -- equipe ("***.***.472-5"). Nunca o CPF completo na API.
+    cpf_ultimos_digitos CHAR(4),
+    email         VARCHAR(254) NOT NULL,
+    -- Somente o hash bcrypt da senha, nunca a senha em si.
+    password_hash TEXT NOT NULL,
+    whatsapp      VARCHAR(30) NOT NULL,
+    role          VARCHAR(20) NOT NULL DEFAULT 'cliente'
+        CHECK (role IN ('cliente', 'funcionario', 'dono')),
+    ativo         BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Preferências de comunicação (ofertas), migração 011.
+    -- Padrão LGPD (opt-in): DESLIGADAS por padrão; só ligam quando
+    -- o próprio cliente salva na tela de notificações do Clube
+    -- (PATCH /api/preferencias-comunicacao) e pode desligar quando
+    -- quiser. O carimbo guarda a última mexida (registro do
+    -- consentimento/revogação); NULL = nunca mexeu.
+    ofertas_email    BOOLEAN NOT NULL DEFAULT FALSE,
+    ofertas_whatsapp BOOLEAN NOT NULL DEFAULT FALSE,
+    preferencias_comunicacao_atualizadas_em TIMESTAMPTZ,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    -- O nome desta constraint é usado pela API para distinguir, na resposta
+    -- 409, um CPF duplicado de um e-mail duplicado. CPFs nulos não
+    -- conflitam entre si no PostgreSQL.
+    CONSTRAINT customers_cpf_unique UNIQUE (cpf),
+    CONSTRAINT customers_email_unique UNIQUE (email)
+);
+
+-- O login busca por LOWER(email); este índice acelera essa consulta.
+CREATE INDEX IF NOT EXISTS customers_email_lower_idx
+    ON customers (LOWER(email));
+
+-- Um CPF (hash) por conta. Parcial porque contas sem hash (sem CPF ou
+-- ainda não migradas) não devem conflitar entre si. O nome deste
+-- índice é o que a API traduz para "Este CPF já possui uma conta.".
+CREATE UNIQUE INDEX IF NOT EXISTS customers_cpf_hash_unique
+    ON customers (cpf_hash)
+    WHERE cpf_hash IS NOT NULL;
+
+-- ==========================================================
+-- Sessões de login dos clientes
+-- ==========================================================
+CREATE TABLE IF NOT EXISTS customer_sessions (
+    id          BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL
+        REFERENCES customers (id) ON DELETE CASCADE,
+    -- Somente o hash SHA-256 do token; o token em si fica no cookie.
+    token_hash  CHAR(64) NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT customer_sessions_token_hash_unique UNIQUE (token_hash)
+);
+
+-- Acelera a busca das sessões de um cliente (limpeza e teto de sessões).
+CREATE INDEX IF NOT EXISTS customer_sessions_customer_id_idx
+    ON customer_sessions (customer_id);
+
+-- Acelera a remoção de sessões expiradas.
+CREATE INDEX IF NOT EXISTS customer_sessions_expires_at_idx
+    ON customer_sessions (expires_at);
+
+-- ==========================================================
+-- Tokens de redefinição de senha (link enviado por e-mail)
+-- ==========================================================
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id          BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL
+        REFERENCES customers (id) ON DELETE CASCADE,
+    -- Somente o hash SHA-256 do token; o token em si vai no link do
+    -- e-mail e nunca fica guardado.
+    token_hash  CHAR(64) NOT NULL,
+    -- O link vale por 1 hora a partir do pedido.
+    expires_at  TIMESTAMPTZ NOT NULL,
+    -- Preenchido quando o token é usado (ou invalidado por um pedido
+    -- novo): link usado não funciona de novo.
+    used_at     TIMESTAMPTZ,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT password_reset_tokens_token_hash_unique
+        UNIQUE (token_hash)
+);
+
+-- Acelera invalidar os links anteriores de uma conta.
+CREATE INDEX IF NOT EXISTS password_reset_tokens_customer_id_idx
+    ON password_reset_tokens (customer_id);
+
+-- Acelera a limpeza dos tokens vencidos.
+CREATE INDEX IF NOT EXISTS password_reset_tokens_expires_at_idx
+    ON password_reset_tokens (expires_at);
+
+-- ==========================================================
+-- Pets dos clientes
+-- ==========================================================
+-- Excluir um pet é arquivar (ativo = FALSE), para o histórico de
+-- agendamentos continuar fazendo sentido.
+CREATE TABLE IF NOT EXISTS pets (
+    id                BIGSERIAL PRIMARY KEY,
+    customer_id       BIGINT NOT NULL
+        REFERENCES customers (id) ON DELETE CASCADE,
+    nome              VARCHAR(80) NOT NULL,
+    especie           VARCHAR(20) NOT NULL
+        CHECK (especie IN ('Cachorro', 'Gato', 'Outro')),
+    raca              VARCHAR(80),
+    sexo              VARCHAR(10)
+        CHECK (sexo IS NULL OR sexo IN ('Macho', 'Fêmea')),
+    data_nascimento   DATE,
+    peso_kg           NUMERIC(6, 2)
+        CHECK (peso_kg IS NULL OR (peso_kg > 0 AND peso_kg <= 200)),
+    informacoes_saude VARCHAR(1000),
+    -- Foto do pet enviada pelo cliente (data URL de imagem,
+    -- redimensionada no navegador e validada na API).
+    foto_url          TEXT,
+    -- Modelo de avatar por raça (ilustração do site), usado
+    -- quando o pet não tem foto. Lista validada na API.
+    avatar_modelo     VARCHAR(40),
+    ativo             BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Acelera a lista "meus pets" de cada cliente.
+CREATE INDEX IF NOT EXISTS pets_customer_id_idx
+    ON pets (customer_id);
+
+-- ==========================================================
+-- Veterinários
+-- ==========================================================
+-- Cadastrados pela dona (nome, especialidade, valor da consulta,
+-- modalidade e grade de horários de cada um). O cliente escolhe o
+-- veterinário ao agendar uma Consulta veterinária; desativado
+-- (ativo = FALSE) some da lista de escolha, mas a linha continua
+-- para o histórico de consultas apontar para ele. Nenhum
+-- veterinário vem semeado: quem cadastra é a dona.
+CREATE TABLE IF NOT EXISTS veterinarians (
+    id                      BIGSERIAL PRIMARY KEY,
+    nome                    VARCHAR(120) NOT NULL,
+    especialidade           VARCHAR(120) NOT NULL,
+    -- Valor da consulta em centavos (15000 = R$ 150,00), para não
+    -- ter erro de arredondamento de ponto flutuante com dinheiro.
+    valor_consulta_centavos INTEGER NOT NULL
+        CHECK (valor_consulta_centavos > 0),
+    ativo                   BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Posição na lista de escolha (menor aparece primeiro).
+    ordem                   INTEGER NOT NULL DEFAULT 0,
+    -- Como ele atende: presencial, teleconsulta ou os dois.
+    modalidade              VARCHAR(20) NOT NULL DEFAULT 'presencial'
+        CONSTRAINT veterinarians_modalidade_check
+        CHECK (modalidade IN ('presencial', 'teleconsulta', 'ambos')),
+    -- Grade de horários da consulta: objeto dia -> horas cheias de
+    -- início, {"1":[8,9,10]} com 1 = segunda e 6 = sábado.
+    -- Vazia ({}) é a grade padrão de segunda a sábado, 08:00-17:00.
+    horarios                JSONB NOT NULL DEFAULT '{}',
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Acelera a vitrine pública (ativos, na ordem de exibição).
+CREATE INDEX IF NOT EXISTS veterinarians_ativo_ordem_idx
+    ON veterinarians (ativo, ordem, nome);
+
+-- ==========================================================
+-- Agendamentos
+-- ==========================================================
+-- A tabela se chama appointments (inglês, como customers), mas a API
+-- fala português: /api/agendamentos, com os campos servico, data_hora,
+-- status e observacoes.
+--
+-- Regras: segunda a sábado, inícios de hora em hora das 08:00 às 17:00
+-- em America/Bahia (validado na API, que conhece o fuso), um agendamento
+-- ativo por horário (índices únicos parciais abaixo: consulta com
+-- veterinário é única por veterinário+horário; os demais, por
+-- serviço+horário). Consulta veterinária guarda o veterinário
+-- escolhido, uma foto do valor dele e a modalidade na hora de agendar
+-- (veterinario_id/valor_consulta_centavos/modalidade_consulta, NULL nos
+-- outros serviços e em consulta sem veterinário ativo cadastrado).
+CREATE TABLE IF NOT EXISTS appointments (
+    id          BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL
+        REFERENCES customers (id) ON DELETE CASCADE,
+    pet_id      BIGINT NOT NULL
+        REFERENCES pets (id) ON DELETE CASCADE,
+    -- Nome do serviço agendado: um dos canônicos ou um serviço novo
+    -- cadastrado pela dona na Central (validado na API contra a
+    -- tabela services, só ativos). Sem CHECK de lista fechada.
+    servico     VARCHAR(120) NOT NULL,
+    data_hora   TIMESTAMPTZ NOT NULL,
+    status      VARCHAR(30) NOT NULL DEFAULT 'aguardando_confirmacao'
+        CHECK (status IN (
+            'aguardando_confirmacao',
+            'confirmado',
+            'concluido',
+            'cancelado'
+        )),
+    observacoes VARCHAR(500),
+    veterinario_id BIGINT
+        CONSTRAINT appointments_veterinario_id_fkey
+        REFERENCES veterinarians (id) ON DELETE SET NULL,
+    valor_consulta_centavos INTEGER
+        CONSTRAINT appointments_valor_consulta_centavos_check
+        CHECK (valor_consulta_centavos IS NULL
+               OR valor_consulta_centavos > 0),
+    modalidade_consulta VARCHAR(20)
+        CONSTRAINT appointments_modalidade_consulta_check
+        CHECK (modalidade_consulta IS NULL
+               OR modalidade_consulta IN ('presencial', 'teleconsulta')),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Anti-duplicidade de horário. Consulta com veterinário é única por
+-- veterinário+horário (dois veterinários podem atender no mesmo
+-- horário, o mesmo não pode ter duas consultas); os demais
+-- agendamentos são únicos por serviço+horário. Cancelados saem dos
+-- índices, liberando o horário para outra pessoa.
+CREATE UNIQUE INDEX IF NOT EXISTS appointments_veterinario_horario_ativo_unique
+    ON appointments (veterinario_id, data_hora)
+    WHERE status <> 'cancelado' AND veterinario_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS appointments_servico_horario_ativo_unique
+    ON appointments (servico, data_hora)
+    WHERE status <> 'cancelado' AND veterinario_id IS NULL;
+
+-- Acelera "meus agendamentos" e a agenda da equipe por data/status.
+CREATE INDEX IF NOT EXISTS appointments_customer_id_idx
+    ON appointments (customer_id);
+
+CREATE INDEX IF NOT EXISTS appointments_data_hora_idx
+    ON appointments (data_hora);
+
+CREATE INDEX IF NOT EXISTS appointments_status_idx
+    ON appointments (status);
+
+CREATE INDEX IF NOT EXISTS appointments_veterinario_id_idx
+    ON appointments (veterinario_id);
+
+-- ==========================================================
+-- Produtos da loja
+-- ==========================================================
+-- Funcionário cadastra/edita e marca se tem ou não tem
+-- (disponivel/estoque); preço só o dono define. Produto sem preço é
+-- "aguardando precificação" e nunca pode estar publicado.
+--
+-- Modelo da "Central do lojista": cada linha pode representar uma
+-- variação (ex.: a mesma ração em 1kg e em 3kg são duas linhas), cada
+-- uma com seu tamanho_volume e sua quantidade em estoque. Agrupar
+-- variações sob um produto pai fica para uma fase futura.
+CREATE TABLE IF NOT EXISTS products (
+    id             BIGSERIAL PRIMARY KEY,
+    nome           VARCHAR(120) NOT NULL,
+    marca          VARCHAR(80),
+    categoria      VARCHAR(60) NOT NULL,
+    -- Para quem é o produto, como nos filtros da Central do lojista.
+    para           VARCHAR(20)
+        CHECK (para IS NULL OR para IN ('caes', 'gatos', 'caes_e_gatos')),
+    -- Tamanho/volume da variação, como texto livre: 1kg, 500ml, P/M/G...
+    tamanho_volume VARCHAR(40),
+    descricao      VARCHAR(1000),
+    -- Preço em centavos (8990 = R$ 89,90), para não ter erro de
+    -- arredondamento de ponto flutuante com dinheiro.
+    preco_centavos INTEGER
+        CHECK (preco_centavos IS NULL OR preco_centavos >= 0),
+    -- Caminho ou URL da foto. Upload de arquivo entra numa fase futura.
+    imagem_url     VARCHAR(500),
+    disponivel     BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Quantidade em estoque DESTA variação.
+    estoque        INTEGER NOT NULL DEFAULT 0 CHECK (estoque >= 0),
+    publicado      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT products_publicado_exige_preco
+        CHECK (publicado = FALSE OR preco_centavos IS NOT NULL)
+);
+
+-- Acelera a vitrine pública (publicados) e a fila de precificação.
+CREATE INDEX IF NOT EXISTS products_publicado_idx
+    ON products (publicado);
+
+CREATE INDEX IF NOT EXISTS products_sem_preco_idx
+    ON products (preco_centavos)
+    WHERE preco_centavos IS NULL;
+
+-- ==========================================================
+-- Pedidos da loja
+-- ==========================================================
+-- O pedido nasce aguardando a confirmação da loja, sem reservar
+-- estoque. Ao confirmar, a API baixa o estoque de cada item uma única
+-- vez (estoque_baixado marca que a baixa já aconteceu); recusar não
+-- mexe no estoque e cancelar depois da confirmação devolve.
+--
+-- Pagamento nesta fase é combinado: Pix após a loja confirmar ou pagar
+-- na retirada. Não há cobrança online.
+CREATE TABLE IF NOT EXISTS orders (
+    id                    BIGSERIAL PRIMARY KEY,
+    customer_id           BIGINT NOT NULL
+        REFERENCES customers (id) ON DELETE CASCADE,
+    status                VARCHAR(30) NOT NULL
+        DEFAULT 'aguardando_confirmacao'
+        CHECK (status IN (
+            'aguardando_confirmacao',
+            'confirmado',
+            'preparando',
+            'pronto_retirada',
+            'saiu_entrega',
+            'concluido',
+            'recusado',
+            'cancelado'
+        )),
+    recebimento           VARCHAR(20) NOT NULL
+        CHECK (recebimento IN ('retirada', 'entrega')),
+    pagamento             VARCHAR(30) NOT NULL
+        CHECK (pagamento IN (
+            'pix_apos_confirmacao',
+            'pagar_na_retirada'
+        )),
+    -- Valores em centavos, calculados pelo servidor a partir do banco.
+    subtotal_centavos     INTEGER NOT NULL CHECK (subtotal_centavos >= 0),
+    frete_centavos        INTEGER NOT NULL DEFAULT 0
+        CHECK (frete_centavos >= 0),
+    -- Distância de rota (km, 2 casas) usada na conta do frete por
+    -- quilômetro. NULL em retirada e em pedidos antigos (antes da
+    -- migração 006).
+    distancia_entrega_km  NUMERIC(8,2)
+        CHECK (distancia_entrega_km IS NULL
+               OR distancia_entrega_km >= 0),
+    total_centavos        INTEGER NOT NULL CHECK (total_centavos >= 0),
+    -- Endereço só em pedido de entrega; retirada guarda NULL.
+    endereco_cep          CHAR(8),
+    endereco_rua          VARCHAR(120),
+    endereco_numero       VARCHAR(20),
+    endereco_complemento  VARCHAR(80),
+    endereco_bairro       VARCHAR(80),
+    endereco_cidade       VARCHAR(80),
+    observacoes           VARCHAR(500),
+    -- TRUE depois que a confirmação baixou o estoque; volta a FALSE se
+    -- o cancelamento devolver. É a trava contra baixar/devolver duas
+    -- vezes.
+    estoque_baixado       BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT orders_entrega_exige_endereco CHECK (
+        recebimento = 'retirada' OR (
+            endereco_cep IS NOT NULL AND
+            endereco_rua IS NOT NULL AND
+            endereco_numero IS NOT NULL AND
+            endereco_bairro IS NOT NULL AND
+            endereco_cidade IS NOT NULL
+        )
+    ),
+    CONSTRAINT orders_pagar_na_retirada CHECK (
+        pagamento <> 'pagar_na_retirada' OR recebimento = 'retirada'
+    )
+);
+
+-- Acelera "meus pedidos" e a fila de pedidos da equipe.
+CREATE INDEX IF NOT EXISTS orders_customer_id_idx
+    ON orders (customer_id);
+
+CREATE INDEX IF NOT EXISTS orders_status_idx
+    ON orders (status);
+
+CREATE INDEX IF NOT EXISTS orders_created_at_idx
+    ON orders (created_at DESC);
+
+-- Itens do pedido, com foto (snapshot) do produto no momento da
+-- compra: nome, marca, tamanho e preço ficam guardados aqui, mesmo que
+-- o produto mude depois. Se o produto for apagado do catálogo, o item
+-- continua no histórico (product_id vira NULL).
+CREATE TABLE IF NOT EXISTS order_items (
+    id                       BIGSERIAL PRIMARY KEY,
+    order_id                 BIGINT NOT NULL
+        REFERENCES orders (id) ON DELETE CASCADE,
+    product_id               BIGINT
+        REFERENCES products (id) ON DELETE SET NULL,
+    nome                     VARCHAR(120) NOT NULL,
+    marca                    VARCHAR(80),
+    tamanho_volume           VARCHAR(40),
+    preco_unitario_centavos  INTEGER NOT NULL
+        CHECK (preco_unitario_centavos >= 0),
+    quantidade               INTEGER NOT NULL
+        CHECK (quantidade >= 1 AND quantidade <= 99),
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS order_items_order_id_idx
+    ON order_items (order_id);
+
+CREATE INDEX IF NOT EXISTS order_items_product_id_idx
+    ON order_items (product_id);
+
+-- ==========================================================
+-- Áreas de entrega por CEP (LEGADO)
+-- ==========================================================
+-- O frete fixo por zona foi substituído pelo frete por quilômetro
+-- (migração 006): a cotação e o pedido NÃO usam mais esta tabela.
+-- Ela permanece para não apagar o cadastro/histórico das zonas; as
+-- rotas de áreas continuam consultáveis na Central do lojista.
+CREATE TABLE IF NOT EXISTS delivery_zones (
+    id             BIGSERIAL PRIMARY KEY,
+    nome           VARCHAR(80) NOT NULL,
+    -- De 1 a 8 dígitos: "40" (região), "40210" (bairro), CEP inteiro...
+    prefixo_cep    VARCHAR(8) NOT NULL
+        CHECK (prefixo_cep ~ '^[0-9]{1,8}$'),
+    -- Tarifa em centavos; 0 é entrega grátis.
+    frete_centavos INTEGER NOT NULL DEFAULT 0
+        CHECK (frete_centavos >= 0),
+    prazo_min      INTEGER NOT NULL CHECK (prazo_min >= 1),
+    ativo          BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Um prefixo só pode ter uma área ativa por vez, para a cotação nunca
+-- ficar ambígua entre duas áreas de mesmo prefixo.
+CREATE UNIQUE INDEX IF NOT EXISTS delivery_zones_prefixo_ativo_unique
+    ON delivery_zones (prefixo_cep)
+    WHERE ativo = TRUE;
+
+CREATE INDEX IF NOT EXISTS delivery_zones_prefixo_idx
+    ON delivery_zones (prefixo_cep);
+
+-- ==========================================================
+-- Configurações da loja (linha única)
+-- ==========================================================
+-- Retirada na loja (ativa/orientação), o WhatsApp que recebe os
+-- pedidos e o frete por quilômetro (base + valor por km a partir das
+-- coordenadas da loja). O envio do pedido ao WhatsApp é um link wa.me
+-- aberto pelo cliente depois de enviar o pedido, com o resumo da
+-- compra — sem API oficial do WhatsApp e sem envio automático pelo
+-- servidor. Frete é preço: só o dono altera.
+CREATE TABLE IF NOT EXISTS store_settings (
+    id                    INTEGER PRIMARY KEY CHECK (id = 1),
+    retirada_ativa        BOOLEAN NOT NULL DEFAULT TRUE,
+    retirada_orientacao   VARCHAR(500),
+    -- Só dígitos, com DDI. Valor informado pela dona.
+    whatsapp_loja         VARCHAR(13) NOT NULL DEFAULT '5500000000000'
+        CHECK (whatsapp_loja ~ '^[0-9]{12,13}$'),
+    -- Frete por quilômetro: R$ 8,00 de base + R$ 1,50/km (padrões
+    -- aprovados pela dona; editáveis na Central do lojista).
+    frete_base_centavos   INTEGER NOT NULL DEFAULT 800
+        CHECK (frete_base_centavos >= 0),
+    frete_por_km_centavos INTEGER NOT NULL DEFAULT 150
+        CHECK (frete_por_km_centavos >= 0),
+    -- Origem das entregas: coordenadas aproximadas do Shopping Barra
+    -- (Av. Centenário, 2992, Salvador/BA), ponto de retirada.
+    loja_latitude         DOUBLE PRECISION NOT NULL DEFAULT -13.0068,
+    loja_longitude        DOUBLE PRECISION NOT NULL DEFAULT -38.5247,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO store_settings (id, whatsapp_loja)
+VALUES (1, '5500000000000')
+ON CONFLICT (id) DO NOTHING;
+
+-- ==========================================================
+-- Serviços com preços por porte
+-- ==========================================================
+-- Cada serviço precifica de um jeito só:
+-- - por porte: preco_pequeno/medio/grande_centavos (banho, tosa...);
+-- - fixo: preco_fixo_centavos (adestramento, R$ 100 a sessão
+--   para todos os portes);
+-- - "a partir de": preco_fixo_centavos com a_partir_de = TRUE
+--   (consulta veterinária, a partir de R$ 100; vacinação, cujo
+--   valor final depende da vacina).
+-- cobrado_por diz a que o preço se refere: 'atendimento' (avulso),
+-- 'diaria' (creche) ou 'sessao' (adestramento). especie diz para quem
+-- o serviço é: 'caes', 'gatos' ou 'caes_e_gatos'. Serviço inativo
+-- (ativo = FALSE) some da vitrine pública,
+-- mas continua visível para a equipe. Preço só o dono altera.
+CREATE TABLE IF NOT EXISTS services (
+    id                      BIGSERIAL PRIMARY KEY,
+    nome                    VARCHAR(80) NOT NULL,
+    descricao               VARCHAR(1000),
+    -- Para quem é o serviço, como nos filtros da Central do lojista.
+    especie                 VARCHAR(20) NOT NULL DEFAULT 'caes_e_gatos'
+        CHECK (especie IN ('caes', 'gatos', 'caes_e_gatos')),
+    -- A que o preço se refere: atendimento avulso, diária ou sessão.
+    cobrado_por             VARCHAR(20) NOT NULL DEFAULT 'atendimento'
+        CHECK (cobrado_por IN ('atendimento', 'diaria', 'sessao')),
+    -- Preços em centavos (4500 = R$ 45,00), para não ter erro de
+    -- arredondamento de ponto flutuante com dinheiro.
+    preco_pequeno_centavos  INTEGER
+        CHECK (preco_pequeno_centavos IS NULL
+            OR preco_pequeno_centavos >= 0),
+    preco_medio_centavos    INTEGER
+        CHECK (preco_medio_centavos IS NULL
+            OR preco_medio_centavos >= 0),
+    preco_grande_centavos   INTEGER
+        CHECK (preco_grande_centavos IS NULL
+            OR preco_grande_centavos >= 0),
+    preco_fixo_centavos     INTEGER
+        CHECK (preco_fixo_centavos IS NULL
+            OR preco_fixo_centavos >= 0),
+    a_partir_de             BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Duração típica em minutos, para a vitrine e a agenda.
+    duracao_min             INTEGER
+        CHECK (duracao_min IS NULL OR duracao_min > 0),
+    ativo                   BOOLEAN NOT NULL DEFAULT TRUE,
+    -- Posição na vitrine (menor aparece primeiro).
+    ordem                   INTEGER NOT NULL DEFAULT 0,
+    -- Foto do serviço (lateral do cartão na página principal), como
+    -- a imagem_url do produto: URL https:// ou data URL de imagem
+    -- (JPEG/PNG/WebP em base64), validada na API. NULL = sem foto;
+    -- o seed abaixo não traz foto fictícia.
+    imagem_url              TEXT,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT services_nome_unique UNIQUE (nome)
+);
+
+-- Acelera a vitrine pública (ativos, na ordem de exibição).
+CREATE INDEX IF NOT EXISTS services_ativo_ordem_idx
+    ON services (ativo, ordem, id);
+
+-- Seed com a tabela aprovada pela dona. ON CONFLICT DO NOTHING para
+-- nunca sobrescrever preço editado depois.
+INSERT INTO services
+    (nome, descricao, especie, cobrado_por, preco_pequeno_centavos,
+     preco_medio_centavos, preco_grande_centavos, preco_fixo_centavos,
+     a_partir_de, duracao_min, ordem)
+VALUES
+    ('Banho',
+     'Banho completo com shampoo próprio para pets e secagem.',
+     'caes', 'atendimento', 4500, 6000, 7500, NULL, FALSE, 60, 1),
+    ('Tosa',
+     'Tosa no estilo escolhido pelo tutor.',
+     'caes', 'atendimento', 6000, 7500, 9000, NULL, FALSE, 60, 2),
+    ('Banho e tosa',
+     'Banho completo e tosa no mesmo atendimento.',
+     'caes', 'atendimento', 8500, 10500, 12500, NULL, FALSE, 90, 3),
+    ('Tosa higiênica',
+     'Tosa das patinhas e das áreas íntimas.',
+     'caes', 'atendimento', 3500, 4500, 5500, NULL, FALSE, 30, 4),
+    ('Hidratação e estética',
+     'Hidratação da pelagem e cuidados de estética.',
+     'caes', 'atendimento', 5000, 6500, 8000, NULL, FALSE, 60, 5),
+    ('Consulta veterinária',
+     'Avaliação clínica com o veterinário.',
+     'caes_e_gatos', 'atendimento', NULL, NULL, NULL, 10000, TRUE,
+     40, 6),
+    ('Vacinação',
+     'Aplicação de vacinas conforme a carteirinha do pet.',
+     'caes_e_gatos', 'atendimento', NULL, NULL, NULL, 8000, TRUE,
+     20, 7),
+    ('Creche/Day Care',
+     'Um dia de creche com brincadeiras e socialização.',
+     'caes_e_gatos', 'diaria', 6000, 7000, 8000, NULL, FALSE, NULL, 8),
+    ('Adestramento',
+     'Sessão de adestramento com treinador.',
+     'caes_e_gatos', 'sessao', NULL, NULL, NULL, 10000, FALSE, 60, 9)
+ON CONFLICT (nome) DO NOTHING;

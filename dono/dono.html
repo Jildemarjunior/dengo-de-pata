@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Central do lojista — Dengo de Pata</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../equipe/equipe.css">
+</head>
+<body data-area="dono">
+    <!-- Central do lojista: mesmo desenho para dono e funcionário;
+         o menu mostra só o que o papel pode usar e quem protege
+         de verdade é o backend, validando o papel em cada rota. -->
+    <div class="central">
+        <nav class="sidebar" aria-label="Operação da loja">
+            <div class="sidebar-topo">
+                <div class="marca">
+                    <img src="../img/logo.png" alt="Logo Dengo de Pata">
+                    <div>
+                        <strong>Dengo de Pata</strong>
+                        <small>Central do lojista</small>
+                    </div>
+                </div>
+                <!-- Hambúrguer: só aparece no celular/tablet (CSS);
+                     abre e fecha o painel de seções abaixo. -->
+                <button class="botao-menu" id="botao-menu" type="button" aria-expanded="false" aria-controls="painel-menu" aria-label="Abrir menu da Central do lojista">
+                    <span class="botao-menu-icone" aria-hidden="true"><span></span><span></span><span></span></span>
+                    Menu
+                </button>
+            </div>
+            <div class="sidebar-painel" id="painel-menu">
+            <span class="sidebar-rotulo">Operação da loja</span>
+            <div class="menu">
+                <button type="button" data-secao-alvo="visao" aria-pressed="true"><span class="numero" aria-hidden="true">01</span> Visão geral</button>
+                <button type="button" data-secao-alvo="produtos" aria-pressed="false"><span class="numero" aria-hidden="true">02</span> Produtos e estoque</button>
+                <button type="button" data-secao-alvo="pedidos" aria-pressed="false"><span class="numero" aria-hidden="true">03</span> Pedidos</button>
+                <button type="button" data-secao-alvo="servicos" aria-pressed="false"><span class="numero" aria-hidden="true">04</span> Serviços</button>
+                <button type="button" data-secao-alvo="entregas" aria-pressed="false"><span class="numero" aria-hidden="true">05</span> Entregas</button>
+                <button type="button" data-secao-alvo="clientes" aria-pressed="false"><span class="numero" aria-hidden="true">06</span> Clientes e Clube</button>
+                <button type="button" data-secao-alvo="equipe" aria-pressed="false"><span class="numero" aria-hidden="true">07</span> Equipe e acessos</button>
+                <button type="button" data-secao-alvo="config" aria-pressed="false"><span class="numero" aria-hidden="true">08</span> Configurações</button>
+            </div>
+            </div>
+            <!-- Nome e selo ficam fora do painel recolhível:
+                 visíveis mesmo com o menu móvel fechado. -->
+            <footer class="sidebar-rodape">
+                <strong id="nome-usuario">Carregando…</strong>
+                <span class="selo-perfil" id="papel-usuario">Proprietário</span>
+                <small id="email-usuario"></small>
+            </footer>
+        </nav>
+
+        <main class="conteudo">
+            <header class="topo">
+                <span class="kicker">Dengo de Pata / Administração</span>
+                <span class="selo-perfil selo-perfil-topo" id="selo-perfil-topo">Proprietário</span>
+                <div class="acoes-topo">
+                    <a class="botao secundario" href="../index.html">Ver vitrine <svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 17L17 7"/><path d="M8 7h9v9"/></svg></a>
+                    <button class="botao secundario" id="botao-trocar-perfil" type="button" title="Encerra a sessão e volta para entrar com outra conta">Trocar perfil</button>
+                    <button class="botao secundario" id="botao-sair" type="button">Sair</button>
+                </div>
+            </header>
+
+            <h1 class="saudacao" id="saudacao">Bom dia, equipe Dengo!</h1>
+            <p class="subtitulo">Resumo do negócio: o que precisa da sua decisão hoje.</p>
+
+            <p class="mensagem" id="mensagem" role="status" aria-live="polite" hidden></p>
+
+            <section class="cartao" id="acesso-negado" hidden>
+                <h3>Acesso negado</h3>
+                <p id="acesso-negado-texto">Esta área não é para o seu perfil.</p>
+                <p><a id="link-area-certa" href="../index.html">Ir para a minha área</a></p>
+            </section>
+
+            <div id="conteudo" hidden>
+
+            <!-- 01 · Visão geral -->
+            <section data-secao="visao">
+                <div class="indicadores">
+                    <article><span>Pedidos pendentes</span><strong id="indicador-pedidos">—</strong><small>Aguardando confirmação</small></article>
+                    <article><span>Produtos na vitrine</span><strong id="indicador-produtos-vitrine">—</strong><small>Produtos publicados</small></article>
+                    <article><span>Clientes ativos</span><strong id="indicador-clientes">—</strong><small>Base de clientes</small></article>
+                    <article><span>Clube Grátis</span><strong id="indicador-clube-gratis">—</strong><small>Clientes no plano gratuito</small></article>
+                    <article><span>Premium</span><strong id="indicador-premium">—</strong><small>Assinaturas em breve</small></article>
+                    <article><span>Produtos esgotados</span><strong id="indicador-esgotados">—</strong><small>Estoque monitorado</small></article>
+                </div>
+
+                <div class="par">
+                    <section class="cartao">
+                        <h3>Pedidos que aguardam a loja</h3>
+                        <div id="pedidos-aguardando" aria-live="polite">
+                            <p class="estado">Carregando pedidos…</p>
+                        </div>
+                        <button type="button" class="botao" data-ir-secao="pedidos">Ver pedidos</button>
+                    </section>
+                    <section class="cartao">
+                        <h3>Atenção ao estoque</h3>
+                        <div id="estoque-atencao" aria-live="polite">
+                            <p class="estado">Carregando estoque…</p>
+                        </div>
+                        <button type="button" class="botao" data-ir-secao="produtos">Gerenciar estoque</button>
+                    </section>
+                </div>
+
+                <!-- Agendamentos reais ficam na Visão geral, como no protótipo,
+                     sem quebrar a numeração das 8 seções. -->
+                <section class="cartao" id="bloco-agendamentos">
+                    <div class="titulo-linha">
+                        <div>
+                            <h3>Agendamentos</h3>
+                            <p>Atendimento de segunda a sábado, das 8h às 18h, de hora em hora. Confirme, conclua ou cancele por aqui.</p>
+                        </div>
+                    </div>
+                    <div class="filtros">
+                        <label for="filtro-data">Data
+                            <input type="date" id="filtro-data">
+                        </label>
+                        <label for="filtro-status">Situação
+                            <select id="filtro-status">
+                                <option value="">Todas</option>
+                                <option value="aguardando_confirmacao">Aguardando confirmação</option>
+                                <option value="confirmado">Confirmado</option>
+                                <option value="concluido">Concluído</option>
+                                <option value="cancelado">Cancelado</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p><button class="botao secundario" id="botao-filtrar-agenda" type="button">Filtrar agendamentos</button></p>
+                    <div class="lista" id="lista-agendamentos" aria-live="polite">
+                        <p class="estado">Carregando agendamentos…</p>
+                    </div>
+                </section>
+
+                <aside class="dica">
+                    <strong>Agendamentos da loja</strong>
+                    <p>A equipe confirma a disponibilidade nesta central. Se precisar falar com o tutor, use o WhatsApp informado no agendamento.</p>
+                </aside>
+            </section>
+            <!-- 02 · Produtos e estoque -->
+            <section data-secao="produtos" hidden>
+                <div class="cartao">
+                    <div class="titulo-linha">
+                        <div>
+                            <h3>Catálogo e disponibilidade</h3>
+                            <p>Altere preço, quantidade e publicação. Produtos cadastrados pela equipe aguardam seu preço para entrar na vitrine.</p>
+                        </div>
+                        <button type="button" class="botao" id="botao-novo-produto"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Novo produto</button>
+                    </div>
+
+                    <form id="formulario-produto" class="grade-form caixa-form" hidden>
+                        <h4 class="inteiro" id="titulo-formulario-produto">Novo produto</h4>
+                        <input type="hidden" id="produto-id">
+                        <label for="produto-nome">Nome do produto *
+                            <input id="produto-nome" required maxlength="120" placeholder="Ex.: Ração Premium">
+                        </label>
+                        <label for="produto-marca">Marca
+                            <input id="produto-marca" maxlength="60" placeholder="Marca do fabricante">
+                        </label>
+                        <label for="produto-categoria">Categoria *
+                            <select id="produto-categoria" required>
+                                <option value="">Selecione</option>
+                                <option>Alimentação</option>
+                                <option>Brinquedos</option>
+                                <option>Acessórios</option>
+                                <option>Higiene</option>
+                            </select>
+                        </label>
+                        <label for="produto-para">Para quem é
+                            <select id="produto-para">
+                                <option value="caes_e_gatos">Cães e gatos</option>
+                                <option value="caes">Cães</option>
+                                <option value="gatos">Gatos</option>
+                            </select>
+                        </label>
+                        <label for="produto-tamanho">Tamanho ou volume
+                            <input id="produto-tamanho" maxlength="40" placeholder="Ex.: 1 kg, 20 cm, 500 ml">
+                        </label>
+                        <label for="produto-preco">Preço (R$)
+                            <input id="produto-preco" type="number" min="0" step="0.01" placeholder="Ex.: 49,90">
+                        </label>
+                        <label for="produto-estoque">Estoque
+                            <input id="produto-estoque" type="number" min="0" step="1" value="0">
+                        </label>
+                        <label for="produto-imagem">Foto (URL da imagem)
+                            <input id="produto-imagem" type="url" placeholder="https://…">
+                            <span class="ajuda">Upload de foto entra depois; por enquanto, informe a URL ou o caminho da imagem.</span>
+                        </label>
+                        <div>
+                            <img class="foto-preview" id="produto-foto-preview" alt="Pré-visualização da foto do produto" hidden>
+                            <p class="ajuda" id="produto-sem-preview">Sem foto ainda</p>
+                        </div>
+                        <label class="inteiro" for="produto-descricao">Descrição
+                            <textarea id="produto-descricao" rows="3" maxlength="500"></textarea>
+                        </label>
+                        <div>
+                            <label class="campo-check" for="produto-disponivel">
+                                <input type="checkbox" id="produto-disponivel" checked>
+                                Tem no estoque (disponível)
+                            </label>
+                            <p class="ajuda">Desmarque quando não tiver.</p>
+                        </div>
+                        <div>
+                            <label class="campo-check" for="produto-publicado">
+                                <input type="checkbox" id="produto-publicado">
+                                Publicado na vitrine
+                            </label>
+                            <p class="ajuda">Para publicar, informe o preço. Produto da equipe nasce aguardando seu preço.</p>
+                        </div>
+                        <div class="inteiro acoes-form">
+                            <button class="botao" type="submit" id="botao-salvar-produto">Cadastrar produto</button>
+                            <button class="botao secundario" type="button" id="botao-cancelar-produto">Cancelar</button>
+                        </div>
+                    </form>
+
+                    <div class="filtros">
+                        <label for="busca-produto">Buscar produto
+                            <input id="busca-produto" type="search" placeholder="Nome, marca ou categoria">
+                        </label>
+                        <label for="filtro-situacao-produto">Situação
+                            <select id="filtro-situacao-produto">
+                                <option value="">Todos</option>
+                                <option value="vitrine">Na vitrine</option>
+                                <option value="aguardando_preco">Aguardando preço</option>
+                                <option value="esgotados">Esgotados</option>
+                                <option value="nao_publicados">Não publicados</option>
+                            </select>
+                        </label>
+                    </div>
+
+                    <div class="lista" id="lista-produtos" aria-live="polite">
+                        <p class="estado">Carregando produtos…</p>
+                    </div>
+                </div>
+            </section>
+            <!-- 03 · Pedidos reais da lojinha -->
+            <section data-secao="pedidos" hidden>
+                <div class="cartao">
+                    <h3>Pedidos da loja</h3>
+                    <p>Confirmar um pedido baixa o estoque monitorado uma única vez. Recusar não altera o estoque.</p>
+                    <div class="filtros">
+                        <label for="busca-pedido">Buscar pedido
+                            <input type="search" id="busca-pedido" placeholder="Nome do cliente ou número do pedido">
+                        </label>
+                        <label for="filtro-status-pedido">Situação
+                            <select id="filtro-status-pedido">
+                                <option value="">Todas</option>
+                                <option value="aguardando_confirmacao">Aguardando confirmação</option>
+                                <option value="confirmado">Confirmado</option>
+                                <option value="preparando">Preparando</option>
+                                <option value="pronto_retirada">Pronto para retirada</option>
+                                <option value="saiu_entrega">Saiu para entrega</option>
+                                <option value="concluido">Concluído</option>
+                                <option value="recusado">Recusado</option>
+                                <option value="cancelado">Cancelado</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p><button class="botao secundario" id="botao-filtrar-pedidos" type="button">Atualizar pedidos</button></p>
+                    <div class="lista" id="lista-pedidos-admin" aria-live="polite">
+                        <p class="estado">Carregando pedidos…</p>
+                    </div>
+                </div>
+            </section>
+            <!-- 04 · Serviços (preços por porte; edição só do dono) -->
+            <section data-secao="servicos" hidden>
+                <div class="cartao">
+                    <div class="titulo-linha">
+                        <div>
+                            <h3>Serviços da loja</h3>
+                            <p>Preços por porte: pequeno até 10 kg, médio até 25 kg e grande acima de 25 kg. Serviços com preço fixo, &ldquo;a partir de&rdquo; ou cobrança por diária/sessão aparecem como cadastrados.</p>
+                        </div>
+                        <button type="button" class="botao" id="botao-novo-servico"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Novo serviço</button>
+                    </div>
+                    <div class="lista" id="lista-servicos" aria-live="polite">
+                        <p class="estado">Carregando serviços…</p>
+                    </div>
+
+                    <form id="formulario-servico" class="grade-form caixa-form" aria-describedby="nota-servicos" hidden>
+                        <h4 class="inteiro" id="titulo-formulario-servico">Novo serviço</h4>
+                        <input type="hidden" id="servico-id">
+                        <label>Nome do serviço
+                            <input id="servico-nome" maxlength="64" placeholder="Ex.: Banho e tosa" required>
+                        </label>
+                        <label>Preço cobrado por
+                            <select id="servico-cobrado-por">
+                                <option value="atendimento">Atendimento</option>
+                                <option value="diaria">Diária</option>
+                                <option value="sessao">Sessão</option>
+                            </select>
+                        </label>
+                        <label>Espécie
+                            <select id="servico-especie">
+                                <option value="caes">Cães</option>
+                                <option value="gatos">Gatos</option>
+                                <option value="caes_e_gatos">Cães e gatos</option>
+                            </select>
+                        </label>
+                        <label>Duração (min, opcional)
+                            <input id="servico-duracao" type="number" min="1" step="1" placeholder="Ex.: 60">
+                        </label>
+                        <fieldset class="inteiro">
+                            <legend>Preços por porte (R$)</legend>
+                            <p class="ajuda">Deixe em branco os portes que a loja não atende.</p>
+                            <div class="precos-grade">
+                                <label>Pequeno <input id="servico-preco-pequeno" type="text" inputmode="decimal" placeholder="Ex.: 60,00"></label>
+                                <label>Médio <input id="servico-preco-medio" type="text" inputmode="decimal" placeholder="Ex.: 75,00"></label>
+                                <label>Grande <input id="servico-preco-grande" type="text" inputmode="decimal" placeholder="Ex.: 90,00"></label>
+                            </div>
+                        </fieldset>
+                        <fieldset class="inteiro foto-servico-bloco">
+                            <legend>Foto do serviço</legend>
+                            <p class="ajuda">Aparece no cartão do serviço no Universo de cuidados da página principal. Carregue uma foto ou informe a URL de uma imagem; sem foto, o cartão mostra a patinha da loja.</p>
+                            <div class="foto-servico-linha">
+                                <div class="foto-servico-previa" id="servico-foto-previa" aria-live="polite"></div>
+                                <div class="foto-servico-acoes">
+                                    <button type="button" class="botao secundario" id="botao-carregar-foto-servico">Carregar foto</button>
+                                    <button type="button" class="botao secundario" id="botao-remover-foto-servico" hidden>Remover foto</button>
+                                    <input type="file" id="servico-foto-arquivo" accept="image/jpeg,image/png,image/webp" hidden>
+                                    <span class="ajuda">JPEG, PNG ou WebP. A foto é reduzida no navegador antes de salvar.</span>
+                                </div>
+                            </div>
+                            <label>URL da imagem (opcional)
+                                <input id="servico-imagem-url" type="url" inputmode="url" placeholder="https://…" autocomplete="off">
+                                <span class="ajuda">Só endereço https. Se carregar uma foto, ela substitui a URL.</span>
+                            </label>
+                            <p class="servico-retorno" id="servico-foto-erro" aria-live="polite"></p>
+                        </fieldset>
+                        <label class="inteiro">Descrição (opcional)
+                            <textarea id="servico-descricao" rows="2" placeholder="Como o serviço é feito na loja"></textarea>
+                        </label>
+                        <label>Preço fixo (R$, opcional)
+                            <input id="servico-preco-fixo" type="text" inputmode="decimal" placeholder="Ex.: 120,00">
+                        </label>
+                        <div class="servico-opcoes">
+                            <label class="campo-check"><input id="servico-a-partir-de" type="checkbox"> Preço &ldquo;a partir de&rdquo;</label>
+                            <label class="campo-check"><input id="servico-ativo" type="checkbox" checked> Serviço ativo</label>
+                        </div>
+                        <p class="servico-retorno inteiro" id="servico-retorno" aria-live="polite"></p>
+                        <div class="inteiro acoes-form">
+                            <button type="submit" class="botao" id="botao-salvar-servico">Salvar serviço</button>
+                            <button type="button" class="botao secundario" id="botao-cancelar-servico">Cancelar</button>
+                        </div>
+                    </form>
+                    <p class="nota" id="nota-servicos">Consulta, vacinação e adestramento usam o preço fixo (vacinação com &ldquo;a partir de&rdquo;); os demais, os preços por porte. Serviços desativados somem do agendamento do cliente. Táxi Pet e Hospedagem entram depois, porque precisam de endereços e período.</p>
+
+                    <!-- Veterinários da consulta: cadastro só do proprietário;
+                         o cliente escolhe quem atende ao agendar a consulta. -->
+                    <div class="bloco-veterinarios">
+                        <div class="titulo-linha">
+                            <div>
+                                <h3>Veterinários</h3>
+                                <p>Cadastre os veterinários da loja com nome, especialidade, valor da consulta, modalidade e horários de atendimento. Ao agendar uma consulta, o cliente vê e escolhe o veterinário, e o valor cobrado é o dele.</p>
+                            </div>
+                            <button type="button" class="botao" id="botao-novo-veterinario"><svg class="icone-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14"/><path d="M5 12h14"/></svg> Novo veterinário</button>
+                        </div>
+                        <div class="lista" id="lista-veterinarios" aria-live="polite">
+                            <p class="estado">Carregando veterinários…</p>
+                        </div>
+
+                        <form id="formulario-veterinario" class="grade-form caixa-form" hidden>
+                            <h4 class="inteiro" id="titulo-formulario-veterinario">Novo veterinário</h4>
+                            <input type="hidden" id="veterinario-id">
+                            <label for="veterinario-nome">Nome do veterinário *
+                                <input id="veterinario-nome" required maxlength="100" placeholder="Ex.: Dra. Ana Souza">
+                            </label>
+                            <label for="veterinario-especialidade">Especialidade *
+                                <input id="veterinario-especialidade" required maxlength="80" placeholder="Ex.: Clínica geral">
+                            </label>
+                            <label for="veterinario-valor">Valor da consulta (R$) *
+                                <input id="veterinario-valor" type="text" inputmode="decimal" placeholder="Ex.: 150,00" required>
+                            </label>
+                            <fieldset class="inteiro modalidade-veterinario">
+                                <legend>Como o profissional atende *</legend>
+                                <p class="ajuda">Escolha se a consulta é na loja, por vídeo, ou dos dois jeitos. O cliente vê essa escolha ao agendar.</p>
+                                <div class="opcoes-modalidade">
+                                    <label class="opcao-modalidade" for="veterinario-modalidade-presencial">
+                                        <input type="radio" id="veterinario-modalidade-presencial" name="veterinario-modalidade" value="presencial" checked>
+                                        <span><strong>Presencial</strong><small>Só atende na loja</small></span>
+                                    </label>
+                                    <label class="opcao-modalidade" for="veterinario-modalidade-teleconsulta">
+                                        <input type="radio" id="veterinario-modalidade-teleconsulta" name="veterinario-modalidade" value="teleconsulta">
+                                        <span><strong>Teleconsulta</strong><small>Só atende por vídeo</small></span>
+                                    </label>
+                                    <label class="opcao-modalidade" for="veterinario-modalidade-ambos">
+                                        <input type="radio" id="veterinario-modalidade-ambos" name="veterinario-modalidade" value="ambos">
+                                        <span><strong>Ambos</strong><small>Presencial e teleconsulta</small></span>
+                                    </label>
+                                </div>
+                            </fieldset>
+                            <fieldset class="inteiro grade-horarios-veterinario">
+                                <legend>Horários de atendimento</legend>
+                                <p class="ajuda">Marque os horários de início de cada dia. Se deixar tudo desmarcado, vale o padrão: segunda a sábado, inícios das 08h às 17h. Dia sem nenhum horário marcado é dia sem atendimento.</p>
+                                <div id="veterinario-horarios"></div>
+                                <p class="ajuda" id="veterinario-horarios-resumo" aria-live="polite"></p>
+                                <button type="button" class="botao secundario" id="botao-horarios-padrao-veterinario">Usar horário padrão (segunda a sábado, 08h às 17h)</button>
+                            </fieldset>
+                            <div class="servico-opcoes">
+                                <label class="campo-check" for="veterinario-ativo">
+                                    <input id="veterinario-ativo" type="checkbox" checked>
+                                    Veterinário ativo
+                                </label>
+                                <p class="ajuda">Inativo some da escolha do cliente no agendamento.</p>
+                            </div>
+                            <p class="servico-retorno inteiro" id="veterinario-retorno" aria-live="polite"></p>
+                            <div class="inteiro acoes-form">
+                                <button type="submit" class="botao" id="botao-salvar-veterinario">Salvar veterinário</button>
+                                <button type="button" class="botao secundario" id="botao-cancelar-veterinario">Cancelar</button>
+                            </div>
+                        </form>
+                        <p class="nota">Desativar tira o veterinário da escolha do cliente, sem apagar o histórico das consultas já agendadas. Para voltar a atender, reative aqui.</p>
+                    </div>
+                </div>
+            </section>
+            <!-- 05 · Entregas e retirada -->
+            <section data-secao="entregas" hidden>
+                <div class="par">
+                    <div class="cartao">
+                        <h3>Retirada na loja</h3>
+                        <form id="formulario-retirada" class="grade-form caixa-form">
+                            <label for="retirada-ativa">Disponibilidade
+                                <select id="retirada-ativa">
+                                    <option value="true">Ativa · grátis</option>
+                                    <option value="false">Desativada</option>
+                                </select>
+                            </label>
+                            <label for="retirada-orientacao">Orientação para retirada
+                                <input id="retirada-orientacao" maxlength="180" placeholder="Ex.: aguarde a confirmação da loja">
+                            </label>
+                            <div class="inteiro acoes-form">
+                                <button type="submit" class="botao">Salvar retirada</button>
+                            </div>
+                        </form>
+                        <h3>Simular por CEP</h3>
+                        <form id="formulario-simular-cep" class="grade-form">
+                            <label for="simular-cep">CEP
+                                <input id="simular-cep" inputmode="numeric" maxlength="9" placeholder="00000-000" required>
+                            </label>
+                            <div class="inteiro acoes-form">
+                                <button type="submit" class="botao secundario">Calcular frete</button>
+                            </div>
+                        </form>
+                        <p class="estado" id="resultado-simulacao-cep" aria-live="polite"></p>
+                    </div>
+                    <div class="cartao">
+                        <h3>Frete por quilômetro</h3>
+                        <p>Atendimento somente em Salvador. O frete é o valor base mais o valor por quilômetro de rota a partir do Shopping Barra, calculado pelo CEP do cliente no checkout.</p>
+                        <form id="formulario-frete-km" class="grade-form caixa-form">
+                            <label for="frete-base">Valor base (R$) *
+                                <input id="frete-base" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Ex.: 8,00" required>
+                            </label>
+                            <label for="frete-por-km">Valor por km (R$) *
+                                <input id="frete-por-km" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Ex.: 1,50" required>
+                            </label>
+                            <label class="inteiro" for="whatsapp-loja-entregas">WhatsApp da loja
+                                <input id="whatsapp-loja-entregas" type="tel" inputmode="tel" maxlength="24" placeholder="DDD + número">
+                            </label>
+                            <details class="inteiro avancado-entregas">
+                                <summary>Opções avançadas: ponto de partida da loja</summary>
+                                <p class="ajuda">Latitude e longitude do Shopping Barra, de onde a distância de rota é medida. Só altere se o ponto de partida da loja mudar.</p>
+                                <div class="grade-form">
+                                    <label for="loja-latitude">Latitude da loja
+                                        <input id="loja-latitude" type="number" step="any" min="-90" max="90" inputmode="decimal" placeholder="Ex.: -13,0100">
+                                    </label>
+                                    <label for="loja-longitude">Longitude da loja
+                                        <input id="loja-longitude" type="number" step="any" min="-180" max="180" inputmode="decimal" placeholder="Ex.: -38,5100">
+                                    </label>
+                                </div>
+                            </details>
+                            <div class="inteiro acoes-form">
+                                <button type="submit" class="botao" id="botao-salvar-frete-km">Salvar frete</button>
+                            </div>
+                        </form>
+                        <p class="estado" id="config-entregas-estado" aria-live="polite">Carregando configuração de entregas…</p>
+                    </div>
+                </div>
+                <p class="nota">Essas regras valem no checkout: o cliente só fecha entrega para CEP de Salvador, com o frete calculado pela distância de rota a partir do Shopping Barra.</p>
+            </section>
+            <!-- 06 · Clientes e Clube -->
+            <section data-secao="clientes" hidden>
+                <div class="cartao">
+                    <h3>Clientes e planos</h3>
+                    <p>Todos os clientes cadastrados aparecem abaixo, do cadastro mais recente para o mais antigo. Hoje todos estão no plano gratuito do Clube; o Premium ainda não é vendido por aqui.</p>
+                    <div class="filtros">
+                        <label for="busca-cliente">Buscar cliente
+                            <input id="busca-cliente" type="search" placeholder="Nome, e-mail ou WhatsApp">
+                        </label>
+                        <label>Plano
+                            <select id="filtro-plano-cliente">
+                                <option value="todos">Todos</option><option value="gratis">Gratuito</option><option value="premium">Premium</option>
+                            </select>
+                        </label>
+                        <label>Situação
+                            <select id="filtro-situacao-cliente">
+                                <option value="todos">Todos</option><option value="ativo">Ativo</option><option value="inativo">Inativo</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="lista" id="lista-clientes" aria-live="polite">
+                        <p class="estado">Carregando clientes…</p>
+                    </div>
+                    <p class="nota">Quando o Clube tiver backend próprio, plano, pontos e situação aparecem nesta lista.</p>
+                </div>
+            </section>
+            <!-- 07 · Equipe e acessos (só dono) -->
+            <section data-secao="equipe" hidden>
+                <div class="cartao">
+                    <h3>Equipe e acessos</h3>
+                    <p>Ninguém vira funcionário pelo cadastro público: as contas são criadas aqui e só o proprietário ativa ou desativa.</p>
+                    <p class="nota">Perfis da Central: <strong>Proprietário</strong> vê e altera tudo (preços, serviços, entregas, clientes, equipe e configurações); <strong>Funcionário</strong> opera o dia a dia (agenda, pedidos, estoque e consultas), sem alterar preços nem regras da loja.</p>
+
+                    <form id="formulario-funcionario" class="grade-form caixa-form">
+                        <h4 class="inteiro">Novo funcionário</h4>
+                        <label for="funcionario-nome">Nome completo *
+                            <input id="funcionario-nome" required maxlength="100" autocomplete="name">
+                        </label>
+                        <label for="funcionario-email">E-mail *
+                            <input id="funcionario-email" type="email" required maxlength="254" autocomplete="email">
+                        </label>
+                        <label for="funcionario-whatsapp">WhatsApp *
+                            <input id="funcionario-whatsapp" required maxlength="30" autocomplete="tel">
+                        </label>
+                        <label for="funcionario-senha">Senha inicial *
+                            <input id="funcionario-senha" type="password" required minlength="8" maxlength="72" autocomplete="new-password">
+                            <span class="ajuda">Mínimo de 8 caracteres. Combine a troca no primeiro acesso.</span>
+                        </label>
+                        <label>Papel
+                            <select disabled>
+                                <option>Funcionário</option>
+                                <option>Proprietário</option>
+                            </select>
+                            <span class="ajuda">Conta criada aqui é sempre de funcionário.</span>
+                        </label>
+                        <p class="servico-retorno inteiro" id="funcionario-retorno" aria-live="polite"></p>
+                        <div class="inteiro acoes-form">
+                            <button class="botao" type="submit" id="botao-cadastrar-funcionario">Cadastrar funcionário</button>
+                        </div>
+                    </form>
+
+                    <div class="lista" id="lista-funcionarios" aria-live="polite">
+                        <p class="estado">Carregando funcionários…</p>
+                    </div>
+                </div>
+            </section>
+            <!-- 08 · Configurações (aguardando backend) -->
+            <section data-secao="config" hidden>
+                <div class="cartao">
+                    <h3>Identidade da loja</h3>
+                    <p><span class="selo-em-breve">Em breve · aguardando backend</span></p>
+                    <p>Nome, WhatsApp e foto da loja passam a ser editáveis aqui quando houver onde salvar. Nada fica guardado só no navegador.</p>
+                    <form class="grade-form caixa-form">
+                        <label>Nome da loja
+                            <input maxlength="45" value="Dengo de Pata" disabled>
+                        </label>
+                        <label>WhatsApp da loja
+                            <input type="tel" inputmode="tel" maxlength="24" placeholder="DDD + número" disabled>
+                        </label>
+                        <label>Foto ou logo
+                            <input type="file" accept="image/jpeg,image/png,image/webp" disabled>
+                        </label>
+                        <div class="inteiro acoes-form">
+                            <button type="button" class="botao" disabled>Salvar configuração</button>
+                        </div>
+                    </form>
+                    <h3>Senha e segurança</h3>
+                    <p>A troca e a recuperação de senha serão feitas pelo serviço de autenticação, quando ele tiver essa etapa. Por enquanto, senhas iniciais são definidas pelo proprietário em Equipe e acessos.</p>
+                </div>
+            </section>
+            </div>
+        </main>
+    </div>
+
+    <script src="../equipe/equipe.js"></script>
+</body>
+</html>

@@ -1,0 +1,610 @@
+# Backend da Dengo de Pata 🐾
+
+API em Node.js + Express + PostgreSQL que atende o site da Dengo de Pata:
+cadastro e login (cliente, funcionário e dono), recuperação de senha
+por e-mail, pets e agendamentos do
+Clube Dengo, produtos, pedidos e entregas da loja, serviços com preços
+por porte, áreas do dono/funcionário ("Central do lojista") e cadastro
+na newsletter.
+
+## Como rodar localmente
+
+Pré-requisitos: Node.js 20 ou mais novo e um PostgreSQL acessível
+(local ou Neon).
+
+```bash
+cd backend
+npm install
+cp .env.example .env   # depois preencha o .env com os seus valores
+npm run dev            # desenvolvimento, reinicia ao salvar
+# ou
+npm start              # execução normal
+```
+
+Para conferir se a conexão com o banco está funcionando:
+
+```bash
+node testar-conexao.js
+```
+
+O script sai com código `0` em caso de sucesso e `1` em caso de falha.
+
+## Banco de dados
+
+A estrutura das tabelas está em [`db/schema.sql`](db/schema.sql). Para
+aplicar num banco novo:
+
+```bash
+psql "$DATABASE_URL" -f db/schema.sql
+```
+
+O script é idempotente (pode rodar mais de uma vez), mas atenção:
+`CREATE TABLE IF NOT EXISTS` **não altera tabelas já existentes**. Para um
+banco que já está no ar, aplique as migrações da fase em
+[`db/migrations/`](db/migrations/), na ordem e sem apagar dados: a
+`002-papeis-pets-agendamentos-produtos.sql` adiciona papéis, pets,
+agendamentos e produtos, a `003-pedidos-entregas.sql` adiciona
+pedidos, itens, áreas de entrega e as configurações da loja (retirada
+e WhatsApp) e a `004-servicos-precos-porte.sql` adiciona os serviços
+com preços por porte (com o seed da tabela aprovada) e libera "Banho"
+e "Tosa" no agendamento. A `005-seguranca.sql` cria a tabela de tokens
+de redefinição de senha e as colunas do CPF protegido
+(`cpf_hash`/`cpf_ultimos_digitos`, com índice único parcial no hash).
+A `006-frete-por-km.sql` troca o frete fixo por zona pelo frete por
+quilômetro (base, valor por km e coordenadas da loja em
+`store_settings`; `distancia_entrega_km` em `orders`), sem apagar as
+zonas antigas, que viram legado. A `007-veterinarios.sql` cria a
+tabela `veterinarians` (vazia — quem cadastra é a dona) e as colunas
+`veterinario_id`/`valor_consulta_centavos` em `appointments`. A
+`008-servico-novo-agendavel.sql` libera o agendamento de serviço novo
+cadastrado pela dona. A `009-veterinarios-modalidade-horarios.sql`
+adiciona `modalidade`/`horarios` em `veterinarians` e
+`modalidade_consulta` em `appointments`, e troca o índice único de
+horário: consulta com veterinário passa a ser única por
+veterinário+horário (dois veterinários podem atender ao mesmo tempo)
+e os demais agendamentos continuam únicos por serviço+horário. A
+`010-servico-foto.sql` adiciona `imagem_url` em `services`. A
+`011-preferencias-comunicacao.sql` adiciona `ofertas_email` e
+`ofertas_whatsapp` em `customers` — **desligadas por padrão
+(opt-in, LGPD)**: ninguém recebe oferta sem ligar o interruptor
+no Clube — mais o carimbo da última mexida do cliente:
+
+```bash
+psql "$DATABASE_URL" -f db/migrations/002-papeis-pets-agendamentos-produtos.sql
+psql "$DATABASE_URL" -f db/migrations/003-pedidos-entregas.sql
+psql "$DATABASE_URL" -f db/migrations/004-servicos-precos-porte.sql
+psql "$DATABASE_URL" -f db/migrations/005-seguranca.sql
+psql "$DATABASE_URL" -f db/migrations/006-frete-por-km.sql
+psql "$DATABASE_URL" -f db/migrations/007-veterinarios.sql
+psql "$DATABASE_URL" -f db/migrations/008-servico-novo-agendavel.sql
+psql "$DATABASE_URL" -f db/migrations/009-veterinarios-modalidade-horarios.sql
+psql "$DATABASE_URL" -f db/migrations/010-servico-foto.sql
+psql "$DATABASE_URL" -f db/migrations/011-preferencias-comunicacao.sql
+```
+
+### Colocando a fase 2 em produção (passo a passo)
+
+Nada disto é automático; faça nesta ordem, revisando cada passo:
+
+1. **Aplique a migração 002 no Neon** (comando acima). Ela é idempotente
+   e não apaga dados: contas existentes viram `cliente` ativo e o CPF
+   passa a aceitar `NULL` (funcionário pode não ter CPF cadastrado; o
+   cadastro público de cliente continua exigindo).
+2. **Suba o backend novo no Render** e confira `NODE_ENV=production`
+   (ver o aviso abaixo) e `GET /health`.
+3. **Promova a conta da dona**, uma única vez, fora do site. Primeiro ela
+   se cadastra normalmente pelo site; depois, com o `.env` apontando para
+   o banco de produção:
+
+   ```bash
+   npm run promover-dono -- email@exemplo.com
+   # ou: node scripts/promover-dono.js email@exemplo.com
+   ```
+
+   A partir daí ela entra pelo login normal, cai na área do dono e cria
+   os funcionários por lá. Ninguém vira funcionário ou dono pelo
+   cadastro público.
+
+### Colocando pedidos e entregas em produção (fase 3)
+
+1. **Aplique a migração 003 no Neon, depois da 002** (comandos acima).
+   Ela só cria tabelas/índices novos e a linha única de configurações
+   da loja, já com o WhatsApp informado pela dona (`5574981119595`) e a
+   retirada ativa.
+2. **Suba o backend novo no Render** e confira `GET /health` e
+   `GET /api/entregas/config`.
+3. ~~Cadastre as áreas de entrega~~ — **legado**: desde a migração 006
+   o frete é por quilômetro (ver abaixo) e as áreas por prefixo de CEP
+   não entram mais na cotação nem no pedido. A tabela e as rotas de
+   áreas continuam existindo só para consulta/histórico.
+
+### Colocando os serviços com preços por porte em produção (fase 4)
+
+1. **Aplique a migração 004 no Neon, depois da 003** (comandos acima).
+   Ela cria a tabela de serviços, semeia os 9 serviços com a tabela de
+   preços aprovada (sem sobrescrever preços já editados, se rodar de
+   novo) e amplia o `CHECK` de serviços agendáveis com "Banho" e
+   "Tosa".
+2. **Suba o backend novo no Render** e confira `GET /health` e
+   `GET /api/servicos`.
+3. **Ajuste os serviços na área do dono**, se precisar: só ele cria e
+   edita serviço (preços, espécie, cobrança, duração, ordem e se está
+   ativo); o funcionário só vê a lista da equipe.
+
+### Colocando a segurança em produção (recuperação de senha e CPF)
+
+Nesta ordem:
+
+1. **Aplique a migração 005 no Neon, depois da 004** (comando acima).
+   Ela é idempotente e não apaga dados: cria `password_reset_tokens` e
+   as colunas `cpf_hash`/`cpf_ultimos_digitos`. Os CPFs em texto que já
+   existem continuam lá até o passo 4.
+2. **Crie as variáveis novas no Render** (serviço do backend →
+   Environment), antes ou junto do deploy:
+   - `RESEND_API_KEY`: chave da API criada no painel do Resend.
+   - `EMAIL_FROM`: remetente verificado no Resend, por exemplo
+     `Dengo de Pata <contato@seudominio.com.br>` (o domínio precisa
+     estar verificado no Resend para o envio sair).
+   - `APP_URL`: endereço público do site, sem barra no fim, por
+     exemplo `https://landing-pet-kappa.vercel.app`. O link do e-mail
+     sai como `APP_URL + "/?redefinir-senha=<token>"`; o frontend lê o
+     parâmetro `redefinir-senha` e mostra o formulário de nova senha.
+   - `CPF_HMAC_KEY`: chave secreta longa e aleatória. Gere, por
+     exemplo, com `openssl rand -hex 32` (ou o gerador de senha do seu
+     gerenciador) e cole o resultado **só** no Render. **Nunca troque
+     essa chave depois de usada**: os hashes já gravados não bateriam
+     mais e a duplicidade de CPF deixaria de ser detectada.
+3. **Suba o backend novo no Render** e confira `GET /health` e o log de
+   subida: sem alguma variável, o servidor sobe mesmo assim e avisa no
+   log (só os nomes). Sem `CPF_HMAC_KEY`, cadastros novos ainda guardam
+   o CPF em texto; sem as variáveis de e-mail, o "esqueci minha senha"
+   responde a mensagem genérica sem enviar nada.
+4. **Os CPFs já cadastrados são protegidos sozinhos**: na subida, com
+   `CPF_HMAC_KEY` definida, o servidor migra quem ainda tem CPF em
+   texto (preenche `cpf_hash`/`cpf_ultimos_digitos` e anula o texto),
+   de forma idempotente e sem imprimir nenhum CPF — o log mostra só a
+   quantidade. Isso dispensa shell no Render. Conta com CPF já
+   presente em outra conta fica para conferência manual, sem travar as
+   demais. O script `npm run migrar-cpf` continua existindo como
+   alternativa manual, reaproveitando a mesma lógica.
+5. **Teste o fluxo**: peça a recuperação em
+   `POST /api/auth/esqueci-senha`, abra o link do e-mail (vale por
+   1 hora, uso único) e confira que a senha nova entra e as sessões
+   antigas caíram.
+
+### Colocando o frete por quilômetro em produção
+
+Nesta ordem:
+
+1. **Aplique a migração 006 no Neon, depois da 005** (comando acima),
+   **antes de subir o backend novo**. Ela é idempotente e não apaga
+   dados: `store_settings` ganha `frete_base_centavos` (padrão 800 =
+   R$ 8,00), `frete_por_km_centavos` (padrão 150 = R$ 1,50/km) e as
+   coordenadas da loja (padrão: Shopping Barra, Av. Centenário 2992,
+   Salvador — coordenadas aproximadas), e `orders` ganha
+   `distancia_entrega_km`. As zonas de `delivery_zones` ficam como
+   legado/histórico.
+2. **Suba o backend novo no Render** e confira `GET /health`,
+   `GET /api/entregas/config` (traz a regra do frete) e uma cotação
+   `POST /api/entregas/cotar` com um CEP de Salvador.
+3. **Ajuste base/valor por km/coordenadas na área do dono**, se
+   precisar (`PATCH /api/admin/entregas/config`, só dono — frete é
+   preço; funcionário consulta em `GET /api/admin/entregas/config`,
+   mas recebe `403` ao editar).
+
+**Regra do frete.** Entrega só em Salvador: prefixo de 3 dígitos do
+CEP entre **400 e 425** inclusive; fora disso a cotação responde
+`atende: false` (e o pedido, `422`) **sem chamar API externa**. Dentro
+da área, o servidor busca as coordenadas do CEP na **BrasilAPI**
+(`https://brasilapi.com.br/api/cep/v2/{cep}`) e a rota de carro da
+loja até o CEP no **OSRM público**
+(`https://router.project-osrm.org/route/v1/driving/...`), com timeout
+de ~6 s por chamada e cache em memória da distância por CEP +
+coordenadas da loja (24 h). A conta é
+`frete = base + round(por_km × km exato da rota)`; a distância exibida
+e gravada no pedido (`distancia_entrega_km`) é o km arredondado a 2
+casas. O prazo estimado é a duração da rota + 30 min de preparo,
+arredondado para cima em múltiplos de 15 min, mínimo 60. Distância de
+rota acima de 80 km é tratada como fora da área (coordenada errada ou
+rota absurda). Se BrasilAPI/OSRM falharem, o CEP não tiver coordenadas
+ou a rota for inválida, a cotação responde `503` pedindo para conferir
+pelo WhatsApp da loja e o pedido de entrega também responde `503` sem
+ser criado — o servidor **nunca inventa um frete**. A leitura da
+configuração tolera banco pré-migração 006 (cai para o frete padrão),
+mas gravar a configuração e criar pedido de entrega usam as colunas
+novas: por isso a migração vem antes do deploy.
+
+### Colocando os veterinários em produção
+
+Nesta ordem:
+
+1. **Aplique a migração 007 no Neon, depois da 006** (comando acima),
+   **antes de subir o backend novo**: o backend novo lê e grava
+   `veterinarians` e as colunas novas de `appointments`, então sem a
+   migração agendar e listar respondem erro. Ela é idempotente, não
+   apaga dados e **não cadastra nenhum veterinário** — agendamentos
+   antigos ficam com `veterinario_id`/`valor_consulta_centavos`
+   `NULL`.
+2. **Suba o backend novo no Render** e confira `GET /health` e
+   `GET /api/veterinarios` (lista vazia até a dona cadastrar).
+   Enquanto não houver veterinário ativo, a Consulta veterinária
+   continua agendando sem veterinário, como antes.
+3. **Cadastre os veterinários na área da dona**
+   (`POST /api/admin/veterinarios`, só dono). A partir do primeiro
+   veterinário ativo, agendar consulta passa a exigir a escolha do
+   veterinário.
+
+**Regra da consulta.** Havendo veterinário ativo, `POST
+/api/agendamentos` de Consulta veterinária exige `veterinario_id`:
+sem escolha responde `400` ("Escolha o veterinário que vai atender
+a consulta."), inexistente `404`, inativo `409`. O agendamento
+guarda o veterinário e uma foto do valor dele
+(`valor_consulta_centavos`): mudar o valor no cadastro depois não
+altera consulta já marcada. Nos outros serviços, `veterinario_id`
+enviado é ignorado. `DELETE /api/admin/veterinarios/:id` **desativa**
+(`ativo = false`, preserva o histórico); reativar é
+`PATCH { ativo: true }`.
+
+### Modalidade e grade de horários do veterinário (migração 009)
+
+Nesta ordem:
+
+1. **Aplique a migração 009 no Neon, depois da 008** (comando acima),
+   **antes de subir o backend novo**: o backend novo lê e grava
+   `modalidade`/`horarios`/`modalidade_consulta`, então sem a
+   migração listar veterinários e agendar respondem erro. Ela é
+   idempotente e não apaga dados: a veterinária já cadastrada fica
+   `presencial` com grade padrão (`horarios = {}` = segunda a sábado,
+   das 08:00 às 17:00), atendendo como sempre.
+2. **Suba o backend novo no Render** e confira `GET /health` e
+   `GET /api/veterinarios` (agora com `modalidade` e `horarios`).
+3. **A dona define modalidade e grade** de cada veterinário na área
+   dela (`PATCH /api/admin/veterinarios/:id`, só dono):
+   `modalidade` é `presencial`, `teleconsulta` ou `ambos`;
+   `horarios` é objeto dia → horas cheias de início,
+   `{"1":[8,9,10],"6":[9,10]}` com 1 = segunda e 6 = sábado
+   (dias 1–6, horas inteiras de 8 a 17; `{}` volta para a grade
+   padrão).
+4. **Cadastro inicial dos três veterinários do site** (Dra. Marina
+   Alves, Dr. Rafael Martins, Dra. Camila Rocha), se a dona quiser:
+   `scripts/cadastrar-veterinarios-site.js`, idempotente pelo nome.
+   Especialidade e valor de cada um são definidos pela dona e
+   passados por variável de ambiente — sem eles o script se recusa
+   a rodar e não grava nada. Passo a passo em
+   [`scripts/README-cadastrar-veterinarios.md`](scripts/README-cadastrar-veterinarios.md).
+
+**Regra da grade e da modalidade.** A disponibilidade da consulta
+com `veterinario_id` mostra só os horários da grade daquele
+veterinário naquele dia (dia fora da grade devolve lista vazia com
+aviso), ocupado só se ele já tiver consulta ativa no horário —
+outro veterinário continua livre no mesmo horário, e os dois podem
+ser agendados ao mesmo tempo; o mesmo veterinário, não (`409`).
+Agendar fora da grade responde `400`. Quem atende `ambos`, o cliente
+escolhe `modalidade_consulta` (`presencial` ou `teleconsulta`) —
+sem escolher, `400`; modalidade fixa pode vir omitida (grava a do
+veterinário) e incompatível responde `400`. A modalidade escolhida
+fica em `modalidade_consulta` e volta em `GET /api/agendamentos` e
+na agenda da equipe.
+
+## Variáveis de ambiente
+
+Veja [`.env.example`](.env.example). Resumo:
+
+| Variável | Uso |
+| --- | --- |
+| `NODE_ENV` | `development` local; **`production` no Render** (ver abaixo) |
+| `PORT` | Porta do servidor (no Render, a plataforma define) |
+| `DATABASE_URL` | URL completa de conexão (Neon). Se definida, as `DB_*` são ignoradas |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | PostgreSQL local, quando não há `DATABASE_URL` |
+| `RESEND_API_KEY` | Chave da API do Resend, para o e-mail de recuperação de senha |
+| `EMAIL_FROM` | Remetente verificado no Resend, ex.: `Dengo de Pata <contato@seudominio.com.br>` |
+| `APP_URL` | Endereço público do site, sem barra no fim; monta o link `APP_URL/?redefinir-senha=<token>` |
+| `CPF_HMAC_KEY` | Chave secreta do HMAC do CPF (longa e aleatória; nunca trocar depois de usada) |
+
+Se a configuração do banco estiver incompleta, o servidor não sobe e a
+mensagem de erro lista apenas os nomes das variáveis faltantes. Já as
+variáveis de segurança (`RESEND_API_KEY`, `EMAIL_FROM`, `APP_URL` e
+`CPF_HMAC_KEY`) são opcionais para subir: sem elas, o servidor avisa no
+log, o cadastro mantém o CPF em texto e a recuperação de senha responde
+a mensagem genérica sem enviar e-mail.
+
+> ⚠️ **No Render, defina `NODE_ENV=production`.** Sem isso, o cookie de
+> sessão sai sem a proteção `secure` e com `SameSite=Lax`, o que enfraquece
+> e pode até quebrar o login entre o site (Vercel) e a API (Render), que
+> são domínios diferentes.
+
+## Endpoints
+
+### Públicos e autenticação
+
+| Método e rota | Descrição |
+| --- | --- |
+| `GET /` | Confirma que a API está respondendo |
+| `GET /health` | Verifica API + banco; responde `503` se o banco estiver fora |
+| `POST /api/newsletter` | Cadastro na newsletter (`nome`, `email`, `whatsapp` e `preferencia` opcionais) |
+| `POST /api/auth/register` | Cadastro de **cliente** (`nome`, `cpf`, `email`, `whatsapp`, `senha`); já cria a sessão. Qualquer `role` enviado é ignorado |
+| `POST /api/auth/login` | Login único de cliente, funcionário e dono, com `email` e `senha`; devolve `cliente` com o campo `role` |
+| `GET /api/auth/me` | Conta logada: `{ cliente: { id, full_name, email, whatsapp, role } }` |
+| `POST /api/auth/logout` | Encerra a sessão |
+| `POST /api/auth/esqueci-senha` | Pede o link de redefinição por e-mail (`email`); responde **sempre** a mesma mensagem genérica, exista a conta ou não. O link vale por 1 hora, é de uso único e um pedido novo invalida os anteriores |
+| `POST /api/auth/redefinir-senha` | Troca a senha com `{ token, nova_senha }` (mesma regra do cadastro); encerra todas as sessões da conta |
+| `GET /api/produtos` | Vitrine: só produtos publicados com preço (inclui indisponível, para mostrar esgotado). Equipe logada vê todos |
+| `GET /api/servicos` | Vitrine de serviços: `{ servicos: [...] }` só com os ativos, ordenados por `ordem` e `id` |
+| `GET /api/veterinarios` | Veterinários para a consulta: `{ veterinarios: [{ id, nome, especialidade, valor_consulta_centavos, ativo, ordem, modalidade, horarios }] }` só com os ativos, ordenados por `ordem` e `nome`. `modalidade`: `presencial`/`teleconsulta`/`ambos`; `horarios`: grade dia→horas (`{"1":[8,9]}`, 1 = segunda … 6 = sábado; `{}` = grade padrão seg–sáb 08:00–17:00) |
+| `GET /api/entregas/config` | Configuração da loja: `{ retirada: { ativa, orientacao }, whatsapp_loja, frete: { base_centavos, por_km_centavos } }` |
+| `POST /api/entregas/cotar` | Simula o frete por quilômetro (`{ cep }`, só Salvador 400–425): `{ atende: true, frete_centavos, prazo_min, distancia_km, frete: { base_centavos, por_km_centavos, distancia_km, valor_distancia_centavos }, origem }`, `{ atende: false, mensagem }` fora da área ou `503` se a cotação estiver indisponível |
+
+### Cliente (Clube Dengo)
+
+| Método e rota | Descrição |
+| --- | --- |
+| `POST /api/pets` | Cadastra pet (`nome`, `especie` Cachorro/Gato/Outro, `raca`, `sexo`, `data_nascimento`, `peso_kg`, `informacoes_saude`, `foto_url`, `avatar_modelo`) |
+| `GET /api/pets` | Meus pets ativos (`?incluir_arquivados=true` inclui arquivados) |
+| `GET /api/pets/:id` | Um pet meu (de outra pessoa responde `404`) |
+| `PATCH /api/pets/:id` | Edita um pet meu, incluindo trocar/remover a foto (`foto_url`: data URL JPEG/PNG/WebP de até ~400 KB de texto, ou `null`) e o modelo de avatar por raça (`avatar_modelo` da lista conhecida, ou `null`); foto real tem prioridade na exibição |
+| `DELETE /api/pets/:id` | Arquiva o pet (não apaga o histórico) |
+| `GET /api/agendamentos/disponibilidade?servico=&data=AAAA-MM-DD` | Público: inícios 08:00–17:00 (seg–sáb, America/Bahia) com `ocupado` por serviço; domingo devolve lista vazia com aviso; sem dados de clientes/pets. Na Consulta veterinária, `&veterinario_id=` mostra só a grade daquele veterinário no dia, `ocupado` só pelas consultas dele (dia fora da grade: lista vazia com aviso; inexistente `404`, inativo `409`) |
+| `POST /api/agendamentos` | Agenda (`pet_id`, `servico`, `data_hora` ISO, `observacoes`); nasce `aguardando_confirmacao`. Consulta veterinária leva `veterinario_id` (obrigatório havendo veterinário ativo) e grava a foto do valor dele em `valor_consulta_centavos`. Horário precisa estar na grade do veterinário (fora da grade, `400`); veterinário `ambos` exige `modalidade_consulta` (`presencial`/`teleconsulta`), fixa pode omitir e incompatível responde `400`; mesmo veterinário no mesmo horário responde `409` |
+| `GET /api/agendamentos` | Meus agendamentos (filtro opcional `?status=`), com `veterinario_id`, `veterinario_nome`, `valor_consulta_centavos` e `modalidade_consulta` |
+| `PATCH /api/agendamentos/:id/cancelar` | Cancela até 2 horas antes |
+| `POST /api/pedidos` | Cria pedido da loja (ver fluxo abaixo); nasce `aguardando_confirmacao` |
+| `GET /api/pedidos` | Meus pedidos, mais recentes primeiro |
+| `GET /api/pedidos/:id` | Um pedido meu (de outra pessoa responde `404`) |
+| `PATCH /api/pedidos/:id/cancelar` | Cancela só antes de a loja confirmar; depois, `409` orientando falar com a loja |
+| `GET /api/preferencias-comunicacao` | Minhas preferências de ofertas: `{ preferencias: { ofertas_email, ofertas_whatsapp, atualizado_em } }`. **Opt-in (LGPD): as duas nascem `false`** e `atualizado_em` é `null` até o cliente mexer (migração `011`) |
+| `PATCH /api/preferencias-comunicacao` | Salva as minhas preferências: corpo `{ ofertas_email?: boolean, ofertas_whatsapp?: boolean }` (pelo menos um, booleano de verdade; outro campo — inclusive `id`/`customer_id` — responde `400`). Altera sempre a conta da sessão e devolve `{ mensagem, preferencias }` como no GET. Só papel `cliente` (dono/funcionário `403`, deslogado `401`) |
+
+Regras de agendamento: segunda a sábado, inícios de hora em hora das
+08:00 às 17:00 no fuso **America/Bahia** (horário sem fuso é lido como
+horário de Salvador), um agendamento ativo por horário (consulta com
+veterinário é única por veterinário+horário; os demais, por
+serviço+horário; conflito responde `409`, garantido também por
+índices únicos parciais no banco). Serviços: Banho, Tosa, Banho e tosa, Tosa higiênica,
+Hidratação e estética, Consulta veterinária (aceita o nome antigo
+"Atendimento veterinário"), Vacinação, Creche/Day Care e
+Adestramento. Táxi Pet e Hospedagem ficam para depois. Na Consulta
+veterinária, havendo veterinário ativo cadastrado, o cliente escolhe
+o veterinário (`veterinario_id`, da vitrine `GET /api/veterinarios`)
+e o agendamento guarda o valor dele na hora de agendar; sem nenhum
+veterinário ativo, a consulta agenda sem veterinário.
+
+**Fluxo do pedido.** O cliente envia
+`{ itens: [{ produto_id, quantidade }], recebimento, endereco, pagamento, observacoes }`,
+com `recebimento` `retirada` ou `entrega`, `endereco`
+(`cep`, `rua`, `numero`, `complemento`, `bairro`, `cidade`) obrigatório
+só na entrega e `pagamento` `pix_apos_confirmacao` ou
+`pagar_na_retirada` (este último só na retirada). O servidor **ignora
+preços enviados pelo navegador**: busca os produtos publicados no
+banco, confere `disponivel`/estoque e calcula `subtotal_centavos`,
+`frete_centavos` e `total_centavos`. Retirada é grátis (se estiver
+ativa; desativada responde `409`); entrega é cotada pelo servidor por
+quilômetro (base + valor por km a partir do Shopping Barra, só CEPs de
+Salvador 400–425), grava `distancia_entrega_km`, responde `422` fora
+da área e `503` se as APIs de distância falharem, sem criar o pedido. Os itens guardam uma foto do produto (nome, marca,
+tamanho/volume e preço unitário). Máximo de 50 itens distintos e 99
+unidades por produto.
+
+**Status e estoque.** O pedido nasce `aguardando_confirmacao` **sem
+reservar estoque**. A equipe move por
+`confirmado → preparando → pronto_retirada` (retirada) ou
+`saiu_entrega` (entrega) `→ concluido`, ou `recusado`/`cancelado` nos
+pontos permitidos; transição inválida responde `409`. **Confirmar
+baixa o estoque uma única vez**, em transação com trava nas linhas:
+se faltar estoque de qualquer item, responde `409`, nada é baixado e o
+pedido continua aguardando. Recusar não mexe no estoque; cancelar
+depois da confirmação **devolve** o estoque, também uma única vez (a
+coluna `estoque_baixado` é a trava). O campo `disponivel` do produto é
+a escolha manual da equipe e não é alterado pela baixa/devolução:
+comprar exige `disponivel = true` **e** estoque suficiente, então
+estoque zerado bloqueia novos pedidos sem apagar o "tem/não tem"
+cadastrado.
+
+**Pagamento e WhatsApp.** Não há cobrança online nesta fase: o
+pagamento é Pix após a loja confirmar ou pagar na retirada. O pedido
+chega ao WhatsApp da loja (`whatsapp_loja`, padrão `5574981119595`) por
+um **link `wa.me` aberto pelo cliente** depois de enviar o pedido, com
+o resumo da compra — sem API oficial do WhatsApp e sem envio
+automático pelo servidor.
+
+### Equipe — Central do lojista (dono e funcionário)
+
+| Método e rota | Quem | Descrição |
+| --- | --- | --- |
+| `GET /api/admin/agendamentos?status=&data=` | dono e funcionário | Agenda com pet, contato do tutor e veterinário/valor/modalidade da consulta (`veterinario_id`, `veterinario_nome`, `valor_consulta_centavos`, `modalidade_consulta`); `data` é `AAAA-MM-DD` em Salvador |
+| `PATCH /api/admin/agendamentos/:id/status` | dono e funcionário | Muda o status pelas transições válidas (aguardando → confirmado/cancelado; confirmado → concluído/cancelado; concluído/cancelado são finais, tentativa responde `409`) |
+| `POST /api/produtos` | dono e funcionário | Cadastra produto/variação (ver modelo abaixo) |
+| `PATCH /api/produtos/:id` | dono e funcionário | Edita produto/variação |
+| `GET /api/admin/funcionarios` | só dono | Lista funcionários (ativos e inativos) |
+| `POST /api/admin/funcionarios` | só dono | Cria funcionário (`nome`, `email`, `whatsapp`, `senha` inicial, `cpf` opcional) |
+| `PATCH /api/admin/funcionarios/:id` | só dono | `{ ativo: true/false }`; desativar apaga as sessões e impede login enquanto inativo. Não desativa a si mesmo nem contas que não são de funcionário |
+| `GET /api/admin/clientes` | só dono | Clientes com quantidade de pets ativos |
+| `GET /api/admin/pets` | só dono | Pets com o tutor de cada um |
+| `GET /api/admin/pedidos?status=` | dono e funcionário | Pedidos da loja, com cliente, itens, endereço e totais |
+| `PATCH /api/admin/pedidos/:id/status` | dono e funcionário | Muda o status pelas transições válidas, com baixa/devolução de estoque (ver fluxo acima) |
+| `GET /api/admin/servicos` | dono e funcionário | Todos os serviços (inclusive inativos), na ordem da vitrine |
+| `POST /api/admin/servicos` | só dono | Cadastra serviço (`nome` obrigatório e único — repetido responde `409`); ver modelo abaixo |
+| `PATCH /api/admin/servicos/:id` | só dono | Edita serviço (nome, espécie, cobrança, preços, duração, ordem, ativo, foto `imagem_url`); funcionário recebe `403` |
+| `GET /api/admin/veterinarios` | dono e funcionário | Todos os veterinários (inclusive inativos), na ordem da vitrine |
+| `POST /api/admin/veterinarios` | só dono | Cadastra veterinário (`nome`, `especialidade` e `valor_consulta_centavos` inteiro maior que zero obrigatórios; `ativo`/`ordem`/`modalidade`/`horarios` opcionais — padrão presencial e grade padrão `{}`); funcionário recebe `403` |
+| `PATCH /api/admin/veterinarios/:id` | só dono | Edita veterinário (nome, especialidade, valor da consulta, modalidade, grade de horários, ordem, ativo — inclusive reativar); funcionário recebe `403` |
+| `DELETE /api/admin/veterinarios/:id` | só dono | Desativa o veterinário (não apaga: preserva o histórico de consultas); funcionário recebe `403` |
+| `GET /api/admin/entregas/config` | dono e funcionário | Configuração completa: retirada, WhatsApp e frete (`base_centavos`, `por_km_centavos`, `loja_latitude`, `loja_longitude`) |
+| `PATCH /api/admin/entregas/config` | só dono | Altera parcial: `{ ativa, orientacao, whatsapp_loja, frete_base_centavos, frete_por_km_centavos, loja_latitude, loja_longitude }` (centavos inteiros 0–100000; funcionário recebe `403`) |
+| `PATCH /api/admin/entregas/retirada` | só dono | Endereço antigo da configuração (`{ ativa, orientacao, whatsapp_loja }`); delega para o mesmo tratador de `/config` |
+| `GET /api/admin/entregas/areas` | dono e funcionário | Áreas de entrega legadas (não entram mais na cotação) |
+| `POST /api/admin/entregas/areas` | só dono | Cadastra área legada (`nome`, `prefixo_cep` de 1 a 8 dígitos, `frete_centavos`, `prazo_min`, `ativo`) |
+| `PATCH /api/admin/entregas/areas/:id` | só dono | Edita área legada (funcionário recebe `403`) |
+| `DELETE /api/admin/entregas/areas/:id` | só dono | Apaga a área legada (pedidos antigos guardam o frete cobrado) |
+| `GET /api/admin/resumo` | só dono | Números do negócio (formato abaixo) |
+
+**Papéis e permissões.** O login é único e o front redireciona pelo
+`role`: `cliente` → Clube Dengo, `funcionario` → área do funcionário,
+`dono` → área do dono. Funcionário cuida da agenda e dos produtos, mas
+**não altera preço nem publica** — se ele enviar `preco_centavos` ou
+`publicado`, a API responde `403` (nunca ignora em silêncio) e o produto
+fica aguardando o dono precificar. Preço só o dono altera, e publicar
+exige preço definido (`400` sem preço). Conta desativada não entra e
+perde as sessões na hora.
+
+**Modelo de produto/variação.** Campos: `nome`, `marca`, `categoria`,
+`para` (`caes`, `gatos` ou `caes_e_gatos`), `tamanho_volume` (texto,
+ex.: `1kg`, `500ml`), `descricao`, `preco_centavos` (inteiro em
+centavos: `8990` = R$ 89,90), `imagem_url` (caminho ou URL; upload de
+arquivo fica para depois), `disponivel` (tem/não tem), `estoque`
+(quantidade **desta variação**) e `publicado`. Cada linha pode
+representar uma variação — a mesma ração em 1kg e em 3kg são duas
+linhas, cada uma com seu estoque; agrupar variações sob um produto pai
+fica para uma fase futura.
+
+**Modelo de serviço.** Campos: `nome` (único), `descricao`, `especie`
+(`caes`, `gatos` ou `caes_e_gatos`; padrão `caes_e_gatos`),
+`cobrado_por` (`atendimento`, `diaria` ou `sessao`; padrão
+`atendimento`), `preco_pequeno_centavos`, `preco_medio_centavos` e
+`preco_grande_centavos` (preço por porte em centavos; `null` = porte
+não atendido), `preco_fixo_centavos` (preço fixo, com `a_partir_de`
+`true` quando é "a partir de", como a consulta e a vacinação),
+`duracao_min`
+(minutos, pode ser `null`, como na creche), `ativo` (inativo some da
+vitrine pública), `ordem` (posição na vitrine) e `imagem_url` (foto
+do serviço, na lateral do cartão da página principal; migração
+`010-servico-foto.sql`). A foto aceita URL `https://` válida ou data
+URL de imagem JPEG/PNG/WebP em base64 de até cerca de 400 mil
+caracteres (como a foto do pet — por isso só `/api/pets` e
+`/api/admin/servicos` têm teto de JSON maior que 10kb); qualquer
+outro valor (`http://`, `javascript:`, `data:text` etc.) responde
+`400`. No `PATCH`, `imagem_url` ausente mantém a foto atual e
+`null` (ou texto vazio) explícito remove a foto. Sem foto, a vitrine
+e a lista da equipe devolvem `imagem_url: null` — o seed dos 9
+serviços não traz foto fictícia. O seed da migração
+004 traz os 9 serviços com a tabela aprovada: banho, tosa, banho e
+tosa, tosa higiênica e hidratação para cães, com preço por porte;
+consulta (a partir de R$ 100) e vacinação (a partir de R$ 80) para
+cães e gatos; creche por diária, com preço por porte; e adestramento
+por sessão, R$ 100 para todos os portes. Serviço é preço: só o dono cria e edita, o
+funcionário só vê a lista da equipe.
+
+**Formato do resumo** (`GET /api/admin/resumo`):
+
+```json
+{
+  "resumo": {
+    "agendamentos_por_status": {
+      "aguardando_confirmacao": 0,
+      "confirmado": 0,
+      "concluido": 0,
+      "cancelado": 0
+    },
+    "agendamentos_hoje": 0,
+    "total_clientes": 0,
+    "pets_ativos": 0,
+    "produtos": {
+      "publicados": 0,
+      "indisponiveis": 0,
+      "aguardando_preco": 0
+    },
+    "pedidos": {
+      "pendentes": 0,
+      "total": 0,
+      "por_status": {
+        "aguardando_confirmacao": 0,
+        "confirmado": 0,
+        "preparando": 0,
+        "pronto_retirada": 0,
+        "saiu_entrega": 0,
+        "concluido": 0,
+        "recusado": 0,
+        "cancelado": 0
+      }
+    }
+  }
+}
+```
+
+`agendamentos_hoje` conta os de hoje em Salvador, sem os cancelados.
+`produtos.indisponiveis` conta os publicados desligados pela equipe ou
+com estoque zerado. `pedidos.pendentes` é o que aguarda confirmação da
+loja.
+
+As rotas que alteram dados só aceitam requisições vindas das origens do
+site (ver `config.js`), têm limite de tentativas e respondem sempre em
+JSON, inclusive nos erros (400/401/403/404/409/413/422/500/503). Sem sessão
+responde `401`; papel insuficiente, `403`; recurso de outra pessoa,
+`404` (sem vazar que ele existe).
+
+A sessão dura 7 dias, via cookie `httpOnly` chamado `dengo_session`; no
+banco fica guardado apenas o hash do token. Cada conta pode ter no máximo
+5 sessões ativas — ao passar disso, as mais antigas são encerradas. O
+token de redefinição de senha segue a mesma ideia: no banco fica só o
+hash SHA-256, com validade de 1 hora e uso único.
+
+Com `CPF_HMAC_KEY` configurada, o CPF não fica em texto no banco: o
+cadastro grava o HMAC-SHA256 dos dígitos (que detecta duplicidade, com
+a mesma resposta 409 de antes) e os 4 últimos dígitos. Nenhuma rota
+devolve o CPF completo; a lista de clientes do dono traz só
+`cpf_mascarado` (ex.: `***.***.472-5`).
+
+## Testes
+
+```bash
+npm test
+```
+
+Os testes usam o test runner do próprio Node (`node:test`), sobem a API
+numa porta temporária com um banco falso e não precisam de PostgreSQL nem
+de variáveis de ambiente. As APIs externas do frete (BrasilAPI/OSRM) são
+mockadas via `buscarJson` injetado em `criarApp({ pool, buscarJson })` —
+nenhum teste chama rede de verdade.
+
+## Estrutura
+
+```
+backend/
+├── server.js          # sobe o servidor e cuida do encerramento gracioso
+├── app.js             # monta o Express (fábrica testável: criarApp({ pool }))
+├── config.js          # origens permitidas, porta e ambiente
+├── database.js        # conexão com o PostgreSQL (pool)
+├── testar-conexao.js  # teste manual de conexão com o banco
+├── scripts/promover-dono.js  # promove uma conta a dono (fora do site)
+├── scripts/migrar-cpf.js     # protege os CPFs em texto já cadastrados (uma vez)
+├── db/schema.sql      # estrutura completa, para instalações novas
+├── db/migrations/     # migrações para o banco que já está no ar
+├── middleware/origem.js  # confere a origem das escritas
+├── middleware/papel.js   # exige papel (cliente/funcionario/dono)
+├── utils/validacao.js # e-mail, CPF, WhatsApp e campos de texto
+├── utils/cpf-protegido.js # HMAC do CPF e forma mascarada (LGPD)
+├── utils/email.js     # envio pelo Resend (recuperação de senha)
+├── utils/agendamento.js  # serviços, horários e fuso de Salvador
+├── utils/entrega.js   # CEP, configuração da loja (retirada/WhatsApp/frete)
+├── utils/frete-km.js  # frete por km: BrasilAPI + OSRM, cache e conta
+├── routes/auth.js
+├── routes/newsletter.js
+├── routes/pets.js
+├── routes/preferencias-comunicacao.js # ofertas por e-mail/WhatsApp (opt-in)
+├── routes/agendamentos.js
+├── routes/produtos.js
+├── routes/servicos.js # serviços com preços por porte (vitrine e dono)
+├── routes/veterinarios.js # veterinários (vitrine e cadastro da dona)
+├── routes/pedidos.js  # pedidos do cliente e da equipe, com estoque
+├── routes/entregas.js # cotação por km, config da loja e áreas legadas
+├── routes/admin.js    # agenda da equipe, funcionários e resumo
+└── test/              # app/fase2/fase3/fase4/seguranca/frete-km/veterinarios.test.js e o banco falso
+```
+
+## Próximos passos (fases seguintes)
+
+Seguindo o protótipo "Central do lojista", ainda **não** entraram nesta
+fase e ficam para as próximas, nesta ordem sugerida:
+
+- **Pagamento online**: Pix automático/cobrança no checkout (hoje é
+  Pix após a confirmação ou pagar na retirada) e **WhatsApp
+  automático** pela API oficial (hoje o cliente abre o link `wa.me`).
+- **Clientes e Clube/planos**: pontos, plano Premium e benefícios.
+- **Configurações da loja**: horários e demais dados da loja (retirada
+  e WhatsApp já entraram com os pedidos).
+- **Upload de imagens** de produtos (hoje a foto é `imagem_url`).
+- **Táxi Pet e Hospedagem** no agendamento (endereços e período).
+- **Verificação de e-mail** no cadastro (a recuperação de senha por
+  e-mail, via Resend, já entrou; falta confirmar o e-mail ao cadastrar).
+- **Frontend da recuperação de senha**: ler o parâmetro
+  `?redefinir-senha=<token>` na página inicial e mostrar o formulário
+  de nova senha (o backend já aceita o token).

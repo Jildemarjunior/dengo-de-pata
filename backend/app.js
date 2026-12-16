@@ -1,0 +1,210 @@
+// Montagem da aplicação Express, separada da subida do servidor.
+//
+// Antes, o server.js criava o app e já começava a escutar a porta, o que
+// impedia testar as rotas sem subir o servidor de verdade. Agora, esta
+// fábrica recebe o conjunto de conexões com o banco e devolve o app pronto;
+// quem escuta a porta é o server.js, e os testes podem injetar um banco
+// falso.
+
+const express = require('express');
+const cors = require('cors');
+const helmet = require('helmet');
+const { origensPermitidas } = require('./config');
+const { criarRotasAuth } = require('./routes/auth');
+const { criarRotasNewsletter } = require('./routes/newsletter');
+const { criarRotasPets } = require('./routes/pets');
+const {
+    criarRotasPreferenciasComunicacao
+} = require('./routes/preferencias-comunicacao');
+const { criarRotasAgendamentos } = require('./routes/agendamentos');
+const { criarRotasProdutos } = require('./routes/produtos');
+const { criarRotasAdmin } = require('./routes/admin');
+const {
+    criarRotasPedidos,
+    criarRotasAdminPedidos
+} = require('./routes/pedidos');
+const {
+    criarRotasEntregas,
+    criarRotasAdminEntregas
+} = require('./routes/entregas');
+const {
+    criarRotasServicos,
+    criarRotasAdminServicos
+} = require('./routes/servicos');
+const {
+    criarRotasVeterinarios,
+    criarRotasAdminVeterinarios
+} = require('./routes/veterinarios');
+const { criarCotadorFrete } = require('./utils/frete-km');
+
+// buscarJson é injetável para os testes mockarem as APIs externas do
+// frete por quilômetro (BrasilAPI/OSRM); em produção vale o fetch
+// global com timeout (utils/frete-km.js).
+function criarApp({ pool, enviarEmail, buscarJson }) {
+    // Cria a aplicação
+    const app = express();
+
+    // Informa ao Express que a aplicação está atrás de um proxy, como o do Render
+    app.set('trust proxy', 1);
+
+    // Desativa a identificação da tecnologia utilizada pelo servidor
+    app.disable('x-powered-by');
+
+    // Adiciona cabeçalhos HTTP de segurança
+    app.use(helmet());
+
+    // Permite solicitações do site oficial e dos endereços locais de desenvolvimento.
+    app.use(cors({
+        origin: origensPermitidas,
+        credentials: true
+    }));
+
+    // Limita o tamanho dos dados JSON recebidos pelo servidor.
+    // Exceções: cadastro/edição de pet aceita a foto do pet como
+    // data URL e cadastro/edição de serviço na Central aceita a foto
+    // do serviço do mesmo jeito (ambas validadas e limitadas na
+    // rota), então só /api/pets e /api/admin/servicos têm teto
+    // maior; o resto da API continua em 10kb.
+    const jsonPadrao = express.json({ limit: '10kb' });
+    const jsonComFoto = express.json({ limit: '600kb' });
+    const rotaComFoto = caminho =>
+        caminho === '/api/pets' || caminho.startsWith('/api/pets/') ||
+        caminho === '/api/admin/servicos' ||
+        caminho.startsWith('/api/admin/servicos/');
+    app.use((req, res, next) => {
+        const parser = rotaComFoto(req.path) ? jsonComFoto : jsonPadrao;
+        return parser(req, res, next);
+    });
+
+    // Endereço inicial da API, usado para verificar se o servidor está funcionando
+    app.get('/', (req, res) => {
+        res.send('API da Dengo de Pata funcionando!');
+    });
+
+    // Verificação de saúde: confirma que a API e o banco estão respondendo.
+    // Se o banco estiver fora, responde 503 sem expor detalhes internos.
+    app.get('/health', async (req, res) => {
+        try {
+            await pool.query('SELECT 1');
+
+            return res.status(200).json({
+                status: 'ok',
+                banco: 'ok'
+            });
+        } catch (erro) {
+            console.error('Erro na verificação de saúde:', erro.message);
+
+            return res.status(503).json({
+                status: 'erro',
+                mensagem: 'Serviço indisponível no momento.'
+            });
+        }
+    });
+
+    // Conecta as rotas de cadastro, login e sessão. O middleware de
+    // autenticação é compartilhado com as rotas protegidas: é ele que
+    // descobre quem está logado e qual é o papel da conta.
+    const {
+        router: authRouter,
+        exigirAutenticacao,
+        autenticacaoOpcional
+    } = criarRotasAuth({ pool, enviarEmail });
+    app.use('/api/auth', authRouter);
+
+    // Conecta a rota de cadastro na newsletter
+    app.use('/api/newsletter', criarRotasNewsletter({ pool }));
+
+    // Pets e agendamentos do cliente (Clube Dengo)
+    app.use('/api/pets', criarRotasPets({ pool, exigirAutenticacao }));
+
+    // Preferências de comunicação do cliente (ofertas por e-mail e
+    // WhatsApp; opt-in, desligadas por padrão — migração 011)
+    app.use(
+        '/api/preferencias-comunicacao',
+        criarRotasPreferenciasComunicacao({ pool, exigirAutenticacao })
+    );
+    app.use(
+        '/api/agendamentos',
+        criarRotasAgendamentos({ pool, exigirAutenticacao })
+    );
+
+    // Produtos: vitrine pública e gestão pela equipe
+    app.use('/api/produtos', criarRotasProdutos({
+        pool,
+        exigirAutenticacao,
+        autenticacaoOpcional
+    }));
+
+    // Pedidos do cliente e entregas (cotação pública e configuração).
+    // Um único cotador de frete por km para os dois, compartilhando o
+    // cache de distâncias por CEP.
+    const cotarFrete = criarCotadorFrete({ buscarJson });
+    app.use('/api/pedidos', criarRotasPedidos({
+        pool, exigirAutenticacao, cotarFrete
+    }));
+    app.use('/api/entregas', criarRotasEntregas({ pool, cotarFrete }));
+
+    // Serviços com preços por porte (vitrine pública)
+    app.use('/api/servicos', criarRotasServicos({ pool }));
+
+    // Veterinários ativos (vitrine pública, para o cliente escolher
+    // quem atende a consulta e ver o valor de cada um)
+    app.use('/api/veterinarios', criarRotasVeterinarios({ pool }));
+
+    // Áreas do dono e do funcionário (agenda, equipe e resumo), mais os
+    // pedidos, as entregas e os serviços da Central do lojista
+    app.use(
+        '/api/admin/pedidos',
+        criarRotasAdminPedidos({ pool, exigirAutenticacao })
+    );
+    app.use(
+        '/api/admin/entregas',
+        criarRotasAdminEntregas({ pool, exigirAutenticacao })
+    );
+    app.use(
+        '/api/admin/servicos',
+        criarRotasAdminServicos({ pool, exigirAutenticacao })
+    );
+    app.use(
+        '/api/admin/veterinarios',
+        criarRotasAdminVeterinarios({ pool, exigirAutenticacao })
+    );
+    app.use('/api/admin', criarRotasAdmin({ pool, exigirAutenticacao }));
+
+    // Qualquer endereço não previsto responde 404 em JSON
+    app.use((req, res) => {
+        return res.status(404).json({
+            mensagem: 'Rota não encontrada.'
+        });
+    });
+
+    // Tratamento central de erros, sempre respondendo em JSON.
+    // Inclui o JSON malformado enviado pelo cliente, que antes caía na
+    // página de erro padrão do Express.
+    app.use((erro, req, res, next) => {
+        if (erro.type === 'entity.parse.failed' ||
+            (erro instanceof SyntaxError && erro.status === 400)) {
+            return res.status(400).json({
+                mensagem: 'O JSON enviado é inválido.'
+            });
+        }
+
+        if (erro.type === 'entity.too.large') {
+            return res.status(413).json({
+                mensagem: 'Os dados enviados são muito grandes.'
+            });
+        }
+
+        console.error('Erro inesperado:', erro.message);
+
+        return res.status(500).json({
+            mensagem: 'Ocorreu um erro no servidor. Tente novamente.'
+        });
+    });
+
+    return app;
+}
+
+module.exports = {
+    criarApp
+};
