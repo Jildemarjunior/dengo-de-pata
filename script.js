@@ -45,6 +45,9 @@ if (header && botaoMenuMovel && navegacaoPrincipal) {
         botaoMenuMovel.setAttribute('aria-expanded', String(abrir));
         botaoMenuMovel.setAttribute(
             'aria-label', abrir ? 'Fechar menu' : 'Abrir menu');
+        if (abrir && evento.detail === 0) {
+            navegacaoPrincipal.querySelector('a')?.focus();
+        }
     });
 
     // Escolher um destino (ou o agendamento) fecha o menu.
