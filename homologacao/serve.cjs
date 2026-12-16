@@ -27,6 +27,7 @@ server.use((req,res,next)=>{
 });
 const pages=['index.html','privacidade.html','termos.html','script.js','style.css'];
 for(const file of pages) server.get('/'+file,(_,res)=>res.sendFile(path.join(root,file)));
+server.get('/teste-mobile',(_,res)=>res.sendFile(path.join(root,'homologacao','mobile-qa.html')));
 server.get('/',(_,res)=>res.sendFile(path.join(root,'index.html')));
 for(const folder of ['clube-dengo','equipe','dono','funcionario','img','loja','videos']) {
  if(fs.existsSync(path.join(root,folder))) server.use('/'+folder,express.static(path.join(root,folder),{dotfiles:'deny'}));
