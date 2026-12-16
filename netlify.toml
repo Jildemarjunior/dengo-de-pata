@@ -1,0 +1,21 @@
+[build]
+  command = "node homologacao/netlify-build.cjs"
+  publish = "preview-public"
+  [build.environment]
+    NODE_VERSION = "22"
+
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+  external_node_modules = ["express", "pg"]
+  included_files = ["index.html", "privacidade.html", "termos.html", "dono/*.html", "funcionario/*.html", "clube-dengo/*.html"]
+
+[[redirects]]
+  from = "/*"
+  to = "/.netlify/functions/preview/:splat"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"

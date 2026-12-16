@@ -1,17 +1,20 @@
 'use strict';
-const express = require('../backend/node_modules/express');
+let express;
+try { express = require('express'); } catch (error) { if(error.code!=='MODULE_NOT_FOUND') throw error; express = require('../backend/node_modules/express'); }
 const { timingSafeEqual } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const mode = process.env.NODE_ENV;
-const origin = new URL(process.env.PREVIEW_ORIGIN || 'http://localhost:3000');
+const origin = new URL(process.env.PREVIEW_ORIGIN || (process.env.NETLIFY==='true' ? process.env.URL : '') || 'http://localhost:3000');
 const password = process.env.PREVIEW_PASSWORD ?? '';
 if (mode==='production' && origin.protocol !== 'https:') throw new Error('PREVIEW_ORIGIN deve usar HTTPS.');
 if (password.length < 16) throw new Error('Defina PREVIEW_PASSWORD com ao menos 16 caracteres.');
 if ('DATABASE_URL' in process.env || 'DB_HOST' in process.env) throw new Error('Use somente PREVIEW_DATABASE_URL, de um banco separado.');
 const dsn = process.env.PREVIEW_DATABASE_URL;
 if (!dsn || new URL(dsn).pathname !== '/dengo_homologacao') throw new Error('Banco exclusivo dengo_homologacao obrigatório.');
-const { Pool } = require('../backend/node_modules/pg');
+let pg;
+try { pg = require('pg'); } catch (error) { if(error.code!=='MODULE_NOT_FOUND') throw error; pg = require('../backend/node_modules/pg'); }
+const { Pool } = pg;
 const pool = new Pool({connectionString:dsn});
 const root = path.join(__dirname,'..');
 const { origensPermitidas } = require('../backend/config');
@@ -42,8 +45,10 @@ server.use((req,res,next)=> {
  return res.sendStatus(404);
 });
 const api = criarApp({pool,enviarEmail:async()=>{ throw new Error('Envio externo bloqueado na homologação.'); }});
-pool.query("SELECT current_database() AS banco, to_regclass('public.orders') AS pedidos").then(({rows:[row]})=>{
+if (require.main===module) pool.query("SELECT current_database() AS banco, to_regclass('public.orders') AS pedidos").then(({rows:[row]})=>{
  if(row.banco !== 'dengo_homologacao' || !row.pedidos) throw new Error('Banco de teste sem schema aplicado.');
  const host = mode==='production' ? '0.0.0.0' : '127.0.0.1';
  server.listen(Number(process.env.PORT)||3000,host,()=>console.log('Prévia restrita em execução.'));
 }).catch(()=>{ console.error('Banco exclusivo da homologação ausente ou sem schema.'); process.exit(1); });
+
+module.exports = server;
