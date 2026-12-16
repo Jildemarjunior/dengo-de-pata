@@ -1,6 +1,5 @@
 'use strict';
-let express;
-try { express = require('express'); } catch (error) { if(error.code!=='MODULE_NOT_FOUND') throw error; express = require('../backend/node_modules/express'); }
+const express = require('express');
 const { timingSafeEqual } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -12,11 +11,10 @@ if (password.length < 16) throw new Error('Defina PREVIEW_PASSWORD com ao menos 
 if ('DATABASE_URL' in process.env || 'DB_HOST' in process.env) throw new Error('Use somente PREVIEW_DATABASE_URL, de um banco separado.');
 const dsn = process.env.PREVIEW_DATABASE_URL;
 if (!dsn || new URL(dsn).pathname !== '/dengo_homologacao') throw new Error('Banco exclusivo dengo_homologacao obrigatório.');
-let pg;
-try { pg = require('pg'); } catch (error) { if(error.code!=='MODULE_NOT_FOUND') throw error; pg = require('../backend/node_modules/pg'); }
-const { Pool } = pg;
+const { Pool } = require('pg');
 const pool = new Pool({connectionString:dsn});
-const root = path.join(__dirname,'..');
+const root = [path.join(__dirname,'..'),process.cwd(),__dirname,path.join(__dirname,'../..')].find(p=>fs.existsSync(path.join(p,'index.html')) && fs.existsSync(path.join(p,'dono','dono.html')));
+if(!root) throw new Error('Páginas da homologação ausentes no pacote.');
 const { origensPermitidas } = require('../backend/config');
 origensPermitidas.splice(0,origensPermitidas.length,origin.origin);
 const { criarApp } = require('../backend/app');
