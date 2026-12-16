@@ -1,6 +1,5 @@
 'use strict';
 const express = require('express');
-const { timingSafeEqual } = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs');
 const mode = process.env.NODE_ENV;
@@ -20,13 +19,7 @@ origensPermitidas.splice(0,origensPermitidas.length,origin.origin);
 const { criarApp } = require('../backend/app');
 const server = express();
 server.disable('x-powered-by');
-server.use((req,res,next)=>{
- res.set('Cache-Control','no-store'); res.set('X-Robots-Tag','noindex, nofollow');
- const expected=Buffer.from('Basic '+Buffer.from('equipe:'+password).toString('base64'));
- const got=Buffer.from(req.get('authorization') ?? '');
- if (got.length===expected.length && timingSafeEqual(got,expected)) return next();
- res.set('WWW-Authenticate','Basic realm="Dengo homologacao", charset="UTF-8"').status(401).send('Prévia restrita.');
-});
+require('./access.cjs')(server,express,{password,origin,mode});
 const blocked = ['/api/auth/register','/api/auth/esqueci-senha','/api/auth/redefinir-senha','/api/newsletter'];
 server.use((req,res,next)=>{
  if (blocked.includes(req.path.toLowerCase().replace(/\/+$/,''))) return res.status(403).json({mensagem:'Use uma conta fictícia provisionada para a homologação.'});
